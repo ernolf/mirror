@@ -1,0 +1,26 @@
+<!--
+SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+SPDX-License-Identifier: MIT
+-->
+
+# mirror
+
+<p>
+  <a href="https://api.reuse.software/info/github.com/ernolf/mirror"><img alt="REUSE status" src="https://api.reuse.software/badge/github.com/ernolf/mirror"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <img alt="Bash" src="https://img.shields.io/badge/shell-bash-4EAA25">
+  <a href="https://github.com/ernolf/ncmake"><img alt="built with ncmake" src="https://cdn.jsdelivr.net/gh/ernolf/ncmake@main/img/ncmake-badge.svg"></a>
+</p>
+
+A mirror of the Nextcloud App Store and related data, served as static files through GitHub Pages.
+
+The App Store blocks an IP address that asks too often, and every tool that reads the store directly shares that limit with everything else behind the same address. mirror fetches the store on a fixed schedule, with conditional requests, and publishes a complete, verified copy at [ernolf.github.io/mirror](https://ernolf.github.io/mirror/). Consumers read the copy instead of the store.
+
+Planned content:
+
+* the App Store API (`apps.json`, the platform lists, categories) byte for byte;
+* extracts derived from it, ready-made objects for [nc-apps](https://github.com/ernolf/ebtb) and RSS feeds;
+* Nextcloud release data (versions, shipped apps).
+
+> [!IMPORTANT]
+> **Early development.** Nothing is published yet; paths and formats may still change.
