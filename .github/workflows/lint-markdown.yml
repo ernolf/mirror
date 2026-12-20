@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Generic Markdown linter: markdownlint-cli2 over every tracked Markdown file
+# except the files for coding agents, which lint-agents checks.
+# https://github.com/ernolf/ncmake
+#
+# The job runs make lint-markdown of the ncmake lint module, the same target a
+# maintainer runs locally, so both give the same result: the files it collects,
+# the markdownlint-cli2 version, which data/tools.json of ncmake names, and the
+# default configuration live in that module only. Tracked node_modules/ and
+# vendor/ trees are not linted, nor are the files for coding agents (AGENTS.md,
+# CLAUDE.md, GEMINI.md, the rules of Copilot, Windsurf, Cline and Kiro,
+# .agents/, .claude/ and the skills), which the workflow lint-agents checks by
+# rules of their own. The ncmake bootstrap is fetched
+# into the runner's temp directory, so the repository needs none of its own.
+# Only the step that fetches the ncmake modules sees a token.
+#
+# A configuration of the repository root wins: a .markdownlint-cli2.* or a
+# .markdownlint.* file. Without one, markdownlint's default rules apply minus
+# those that GitHub Markdown routinely breaks on purpose: unwrapped prose
+# (MD013), embedded HTML such as badges and sized images (MD033), a license
+# comment before the first heading (MD041), consecutive alerts such as
+# [!NOTE] (MD028), heading anchors with emoji, which GitHub slugs differently
+# (MD051), and tables without padded pipes (MD060). A heading may repeat
+# under another parent (MD024 siblings_only), as a changelog repeats its
+# sections in every release.
+#
+# Every error fails the job. A repository without Markdown files passes instead
+# of failing, so the workflow can be installed anywhere without becoming a
+# permanent red cross. The job keeps the name markdownlint, which a branch
+# protection names as its required check. The report goes to the job summary.
+
+name: Lint Markdown
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-markdown-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  markdownlint:
+    name: markdownlint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make lint-markdown
+        run: |
+          out="$RUNNER_TEMP/lint-markdown.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-markdown > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-markdown'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-markdown failed: an error of markdownlint-cli2, or a run that could not be carried out."
+            exit 1
+          fi
