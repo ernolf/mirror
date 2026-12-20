@@ -1,0 +1,216 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Keeps the copy of the App Store on GitHub Pages: bin/mirror asks for the
+# files that are due, writes manifest.json, and the site is deployed whenever
+# it serves another manifest than the one of the run.
+#
+# The runner keeps nothing between runs, so the state, the tree with what
+# bin/mirror keeps beside it, lives as the asset state.tar.zst of the release
+# state. A run stores it in the release state-backup first, reads it back, and
+# only then replaces the one in state. A run that finds neither intact stops,
+# since an empty state would deploy an empty site; the first run is dispatched
+# once with bootstrap set to true.
+#
+# The workflow has no schedule. An external cron dispatches it every 15
+# minutes, for example with a /etc/cron.d entry whose retry repeats a failed
+# dispatch and whose logger keeps its output:
+#
+#   */15 * * * * root retry gh workflow run mirror.yml -R ernolf/mirror 2>&1 | /usr/bin/logger -t mirror-dispatch
+
+name: Mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Start from an empty state when no state can be restored
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A run that is still going must store its state before the next one restores
+# it, otherwise the next one would work on the older copy.
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+  STATE_TAG: state
+  STATE_BACKUP_TAG: state-backup
+  STATE_ASSET: state.tar.zst
+  SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+
+jobs:
+  fetch:
+    name: fetch
+    runs-on: ${{ vars.MIRROR_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    permissions:
+      # Restores and stores the state as a release asset.
+      contents: write
+    outputs:
+      deploy: ${{ steps.compare.outputs.deploy }}
+      manifest: ${{ steps.compare.outputs.manifest }}
+    env:
+      INTERVAL_APPS: ${{ vars.INTERVAL_APPS }}
+      INTERVAL_CURRENT: ${{ vars.INTERVAL_CURRENT }}
+      INTERVAL_APPAPI: ${{ vars.INTERVAL_APPAPI }}
+      INTERVAL_DAILY: ${{ vars.INTERVAL_DAILY }}
+      INTERVAL_EOL: ${{ vars.INTERVAL_EOL }}
+      CURRENT_PER_RUN: ${{ vars.CURRENT_PER_RUN }}
+      PAUSE_APPSTORE: ${{ vars.PAUSE_APPSTORE }}
+      BLOCK_SECONDS: ${{ vars.BLOCK_SECONDS }}
+      EOL_SOURCE: ${{ vars.EOL_SOURCE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set the state directory
+        run: echo "MIRROR_STATE=$RUNNER_TEMP/mirror" >> "$GITHUB_ENV"
+
+      - name: Restore the state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+        run: |
+          for tag in "$STATE_TAG" "$STATE_BACKUP_TAG"; do
+            gh release view "$tag" >/dev/null 2>&1 \
+              || gh release create "$tag" --prerelease --title "Mirror $tag" \
+                --notes "The state of the mirror, kept by mirror.yml between runs."
+          done
+          restored=""
+          for tag in "$STATE_TAG" "$STATE_BACKUP_TAG"; do
+            rm -rf "$MIRROR_STATE" "$RUNNER_TEMP/restore"
+            mkdir -p "$MIRROR_STATE" "$RUNNER_TEMP/restore"
+            if gh release download "$tag" -p "$STATE_ASSET" -D "$RUNNER_TEMP/restore" \
+              && zstd -tq "$RUNNER_TEMP/restore/$STATE_ASSET" \
+              && tar -I zstd -xf "$RUNNER_TEMP/restore/$STATE_ASSET" -C "$MIRROR_STATE" \
+              && jq -e 'type == "object"' "$MIRROR_STATE/state.json" >/dev/null; then
+              restored="$tag"
+              break
+            fi
+            echo "::warning::No intact state in the release $tag"
+          done
+          if [ -n "$restored" ]; then
+            echo "Restored the state from the release $restored"
+          elif [ "$BOOTSTRAP" = true ]; then
+            rm -rf "$MIRROR_STATE"
+            echo "MIRROR_BOOTSTRAP=1" >> "$GITHUB_ENV"
+          else
+            echo "::error::No intact state in $STATE_TAG or $STATE_BACKUP_TAG; dispatch with bootstrap set to true to start from an empty one"
+            exit 1
+          fi
+
+      - name: Fetch
+        id: fetch
+        run: |
+          rc=0
+          bin/mirror fetch || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          # 3: the App Store answered 429; everything else was kept, so the run
+          # goes on and reports it at the end.
+          [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || exit "$rc"
+
+      - name: Write the manifest
+        run: bin/mirror manifest
+
+      - name: Measure the site
+        env:
+          SITE_SIZE_WARN: ${{ vars.SITE_SIZE_WARN || '800000000' }}
+          SITE_SIZE_ALARM: ${{ vars.SITE_SIZE_ALARM || '950000000' }}
+        run: |
+          bytes="$(find "$MIRROR_STATE/site" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f\n", s }')"
+          echo "The site is $bytes bytes"
+          if [ "$bytes" -ge "$SITE_SIZE_ALARM" ]; then
+            echo "::error::The site is $bytes bytes, at or above SITE_SIZE_ALARM ($SITE_SIZE_ALARM); Pages does not serve a site above 1 GB"
+            exit 1
+          elif [ "$bytes" -ge "$SITE_SIZE_WARN" ]; then
+            echo "::warning::The site is $bytes bytes, at or above SITE_SIZE_WARN ($SITE_SIZE_WARN)"
+          fi
+
+      - name: Store the state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out" "$RUNNER_TEMP/check"
+          tar -C "$MIRROR_STATE" -I 'zstd -10 -T0' -cf "$out/$STATE_ASSET" .
+          gh release upload "$STATE_BACKUP_TAG" "$out/$STATE_ASSET" --clobber
+          gh release download "$STATE_BACKUP_TAG" -p "$STATE_ASSET" -D "$RUNNER_TEMP/check"
+          cmp "$out/$STATE_ASSET" "$RUNNER_TEMP/check/$STATE_ASSET"
+          gh release upload "$STATE_TAG" "$out/$STATE_ASSET" --clobber
+
+      # Also when nothing changed in this run: a deployment that never arrived
+      # is made up for by the next run.
+      - name: Compare with the site
+        id: compare
+        run: |
+          want="$(sha256sum < "$MIRROR_STATE/site/manifest.json" | cut -d ' ' -f 1)"
+          have="$(curl -sSfL --max-time 60 "$SITE_URL/manifest.json?run=$GITHUB_RUN_ID" | sha256sum | cut -d ' ' -f 1)" || have=""
+          echo "manifest=$want" >> "$GITHUB_OUTPUT"
+          if [ "$want" = "$have" ]; then
+            echo "The site serves the manifest of this run"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the site
+        if: steps.compare.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ env.MIRROR_STATE }}/site
+
+      - name: Report a refusal of the App Store
+        if: steps.fetch.outputs.rc == '3'
+        run: |
+          echo "::error::The App Store answered 429; bin/mirror does not ask it again before the block it noted ends"
+          exit 1
+
+  deploy:
+    name: deploy
+    needs: fetch
+    if: ${{ !cancelled() && needs.fetch.outputs.deploy == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      # Deploys the site.
+      pages: write
+      # Proves to Pages that the deployment comes from this workflow.
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # Asks the site until it serves the manifest of this run.
+  verify:
+    name: verify
+    needs: [fetch, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify the site
+        env:
+          WANT: ${{ needs.fetch.outputs.manifest }}
+        run: |
+          for i in $(seq 1 20); do
+            have="$(curl -sSfL --max-time 60 "$SITE_URL/manifest.json?run=$GITHUB_RUN_ID-$i" | sha256sum | cut -d ' ' -f 1)" || have=""
+            if [ "$have" = "$WANT" ]; then
+              echo "The site serves the manifest of this run"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::The site does not serve the manifest of this run"
+          exit 1

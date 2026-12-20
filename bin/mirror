@@ -1,0 +1,400 @@
+#!/usr/bin/env -S LC_CTYPE=C.UTF-8 LC_MESSAGES=C bash
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# mirror - keep a copy of the files the Nextcloud App Store serves under
+# api/v1/, byte for byte, in a tree GitHub Pages serves under appstore/api/v1/.
+#
+# The state directory holds the tree as it is served, site/, and state.json,
+# what the tree does not show: for each file its ETag, its Last-Modified, when
+# it was asked for last and when its content changed; the platform lists
+# chosen; and until when the App Store is not asked, after it answered 429.
+#
+# Each file has an interval, and a run asks only for the files it finds due.
+# Every request is conditional. Two requests to the App Store lie
+# PAUSE_APPSTORE seconds apart, and an answer 429 stops every further request
+# to it until BLOCK_SECONDS later. A file that is empty or does not parse never
+# replaces the one kept.
+#
+# apps.nextcloud.com hands part of the requests for apps.json on to other hosts
+# with a redirect. Their copy can be older than its own and carries an ETag of
+# its own, so a conditional request can bring a full, older copy. A copy whose
+# Last-Modified is older than the one kept does not replace it.
+#
+# The platform lists: of each end-of-life major the list of its last release,
+# as LATEST_EOL of ebtb names them, read from EOL_SOURCE, a mirror that keeps
+# them, not from the App Store; of each major above them the list of its newest
+# release, as the tags of the server repository name them, and of a major
+# without a release, master included, the list of <major>.0.0, read from the
+# App Store, CURRENT_PER_RUN of them per run. A list no longer chosen leaves
+# the tree.
+
+# shellcheck disable=SC2016 # the $names in jq filters are jq variables
+
+# == Config ==
+MIRROR_STATE="${MIRROR_STATE:-./state}"
+
+APPSTORE_URL="${APPSTORE_URL:-https://apps.nextcloud.com/api/v1}"
+# <EOL_SOURCE>/<version>/apps.json is the list of one end-of-life version.
+EOL_SOURCE="${EOL_SOURCE:-https://global-social.net/raw/platform}"
+GITHUB_RAW_URL="${GITHUB_RAW_URL:-https://raw.githubusercontent.com}"
+# The file whose LATEST_EOL array names the end-of-life versions.
+EOL_VERSIONS_URL="${EOL_VERSIONS_URL:-${GITHUB_RAW_URL}/ernolf/ebtb/main/modules/nc/versions}"
+SERVER_REPO_URL="${SERVER_REPO_URL:-https://github.com/nextcloud/server}"
+# The version.php of master, whose $OC_Version names the major in development.
+SERVER_VERSION_URL="${SERVER_VERSION_URL:-${GITHUB_RAW_URL}/nextcloud/server/master/version.php}"
+
+# Intervals in seconds. A run that comes SLACK seconds early still finds a file
+# due, so a file asked for every 30 minutes does not wait for the run after,
+# when the dispatches come every 15 minutes with a little jitter.
+INTERVAL_APPS="${INTERVAL_APPS:-900}"
+INTERVAL_CURRENT="${INTERVAL_CURRENT:-1800}"
+INTERVAL_APPAPI="${INTERVAL_APPAPI:-3600}"
+INTERVAL_DAILY="${INTERVAL_DAILY:-86400}"
+INTERVAL_EOL="${INTERVAL_EOL:-86400}"
+SLACK="${SLACK:-300}"
+CURRENT_PER_RUN="${CURRENT_PER_RUN:-2}"
+PAUSE_APPSTORE="${PAUSE_APPSTORE:-60}"
+BLOCK_SECONDS="${BLOCK_SECONDS:-7200}"
+
+# How often a request that fails transiently is repeated, and the seconds one
+# may take.
+RETRIES=3
+CONNECT_TIMEOUT=30
+REQUEST_TIMEOUT=300
+
+API_DIR="appstore/api/v1"
+
+JQ="${JQ_BIN:-jq}"
+
+set -euo pipefail
+
+# Annotations when run in GitHub Actions, plain lines elsewhere.
+warn() {
+	if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::warning::$*"; else echo "WARNING: $*" >&2; fi
+}
+die() {
+	if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::$*"; else echo "ERROR: $*" >&2; fi
+	exit 1
+}
+note() { echo "mirror: $*" >&2; }
+
+usage() {
+	cat <<'EOF'
+Usage: mirror fetch | manifest
+
+  fetch      ask for every file that is due and keep those that changed
+  manifest   write site/manifest.json; prints "changed" or "unchanged"
+
+fetch exits with 3 when the App Store answered 429, after it kept everything
+else. Without state.json it stops, unless MIRROR_BOOTSTRAP=1 lets it start
+from an empty state.
+
+Settings, from the environment (intervals in seconds):
+  MIRROR_STATE      the state directory (default: ./state)
+  APPSTORE_URL      (default: https://apps.nextcloud.com/api/v1)
+  EOL_SOURCE        base URL of the end-of-life lists, <base>/<version>/apps.json
+                    (default: https://global-social.net/raw/platform)
+  EOL_VERSIONS_URL  the file whose LATEST_EOL names them
+                    (default: modules/nc/versions of ernolf/ebtb)
+  INTERVAL_APPS     apps.json (default: 900)
+  INTERVAL_CURRENT  the lists of the current majors (default: 1800)
+  INTERVAL_APPAPI   appapi_apps.json (default: 3600)
+  INTERVAL_DAILY    categories.json, discover.json, platforms.json, and the
+                    choice of the lists (default: 86400)
+  INTERVAL_EOL      the end-of-life lists (default: 86400)
+  CURRENT_PER_RUN   lists of current majors asked for per run (default: 2)
+  PAUSE_APPSTORE    seconds between two requests to the App Store (default: 60)
+  BLOCK_SECONDS     seconds without a request after a 429 (default: 7200)
+EOF
+}
+
+for v in INTERVAL_APPS INTERVAL_CURRENT INTERVAL_APPAPI INTERVAL_DAILY INTERVAL_EOL SLACK CURRENT_PER_RUN PAUSE_APPSTORE BLOCK_SECONDS; do
+	[[ "${!v}" =~ ^[0-9]+$ ]] || die "$v is ${!v}, it takes a number"
+done
+
+site="$MIRROR_STATE/site"
+state_file="$MIRROR_STATE/state.json"
+now="$(date +%s)"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# The seconds since the epoch of an HTTP date, 0 for none.
+epoch_of() {
+	[ -n "$1" ] || { echo 0; return; }
+	date -d "$1" +%s 2>/dev/null || echo 0
+}
+
+st_get() {
+	local filter="$1"; shift
+	"$JQ" -r "$@" "$filter" "$state_file"
+}
+
+st_update() {
+	local filter="$1"; shift
+	"$JQ" "$@" "$filter" "$state_file" > "$work/state.json"
+	mv "$work/state.json" "$state_file"
+}
+
+due() {
+	local checked=""
+	checked="$(st_get '.files[$p].checked // 0' --arg p "$1")"
+	[ $((now - checked + SLACK)) -ge "$2" ]
+}
+
+# One request, conditional when an ETag is given, repeated while the connection
+# fails or the server answers with an error of its own. Prints the HTTP code
+# and the URL that answered.
+request() {
+	local url="$1" body="$2" headers="$3" etag="$4" i="" out="" args=()
+	for ((i = 1; ; i++)); do
+		args=(-sS -L --compressed --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" -D "$headers" -o "$body")
+		[ -z "$etag" ] || args+=(-H "If-None-Match: $etag")
+		if out="$(curl "${args[@]}" -w '%{http_code} %{url_effective}' "$url")" && [[ "$out" != 5??\ * ]]; then
+			printf '%s\n' "$out"
+			return 0
+		fi
+		[ "$i" -lt "$RETRIES" ] || return 1
+		sleep $((i * 10))
+	done
+}
+
+# A header of the last answer of a request that followed redirects.
+header() {
+	awk -v name="$2" '
+		tolower($0) ~ /^http\// { value = "" }
+		{ sub(/\r$/, "") }
+		tolower(substr($0, 1, length(name) + 1)) == name ":" { value = substr($0, length(name) + 2); sub(/^[ \t]+/, "", value) }
+		END { print value }' "$1"
+}
+
+blocked_until() { st_get '.blockedUntil // 0'; }
+appstore_blocked=0
+appstore_asked=0
+# Set when the App Store answered 429 in this run.
+appstore_refused=0
+
+# fetch_one <path in the tree> <url> <appstore|other>
+fetch_one() {
+	local path="$1" url="$2" kind="$3"
+	local dest="$site/$path" body="$work/body" headers="$work/headers"
+	local etag="" out="" code="" from="" t="" lm="" lm_kept="" changed=false
+
+	if [ "$kind" = appstore ]; then
+		[ "$appstore_blocked" -eq 0 ] || return 0
+		if [ "$(date +%s)" -lt "$(blocked_until)" ]; then
+			appstore_blocked=1
+			note "the App Store is not asked before $(iso "$(blocked_until)")"
+			return 0
+		fi
+		[ "$appstore_asked" -eq 0 ] || sleep "$PAUSE_APPSTORE"
+		appstore_asked=$((appstore_asked + 1))
+	fi
+
+	[ -r "$dest" ] && etag="$(st_get '.files[$p].etag // ""' --arg p "$path")"
+	if ! out="$(request "$url" "$body" "$headers" "$etag")"; then
+		warn "$path: no answer from $url, keeping what is there"
+		return 0
+	fi
+	code="${out%% *}"
+	from="${out#* }"
+	t="$(date +%s)"
+
+	case "$code" in
+		200)
+			if ! "$JQ" -e '(type == "array" or type == "object") and length > 0' "$body" >/dev/null 2>&1; then
+				warn "$path: the answer of $from is empty or does not parse, keeping what is there"
+				return 0
+			fi
+			lm="$(header "$headers" last-modified)"
+			lm_kept="$(st_get '.files[$p].lastModified // ""' --arg p "$path")"
+			if [ -r "$dest" ] && [ -n "$lm" ] && [ -n "$lm_kept" ] && [ "$(epoch_of "$lm")" -lt "$(epoch_of "$lm_kept")" ]; then
+				note "$path: $from serves a copy of $lm, older than the one kept of $lm_kept"
+				st_update '.files[$p].checked = $t' --arg p "$path" --argjson t "$t"
+				return 0
+			fi
+			mkdir -p "$(dirname "$dest")"
+			if [ -r "$dest" ] && cmp -s "$body" "$dest"; then
+				note "$path: unchanged"
+			else
+				mv "$body" "$dest"
+				changed=true
+				note "$path: changed"
+			fi
+			st_update '.files[$p] += {etag: $e, lastModified: $lm, checked: $t, source: $u}
+				| if $changed then .files[$p].fetched = $t else . end' \
+				--arg p "$path" --arg e "$(header "$headers" etag)" --arg lm "$lm" \
+				--argjson t "$t" --arg u "$from" --argjson changed "$changed"
+			;;
+		304)
+			note "$path: not modified"
+			st_update '.files[$p].checked = $t' --arg p "$path" --argjson t "$t"
+			;;
+		429)
+			if [ "$kind" = appstore ]; then
+				appstore_blocked=1
+				appstore_refused=1
+				st_update '.blockedUntil = $b' --argjson b "$((t + BLOCK_SECONDS))"
+				warn "$path: the App Store answered 429, it is not asked before $(iso "$((t + BLOCK_SECONDS))")"
+			else
+				warn "$path: $from answered 429, keeping what is there"
+			fi
+			;;
+		*)
+			# Counts as asked, so that a list that is gone does not come first
+			# in every run.
+			st_update '.files[$p].checked = $t' --arg p "$path" --argjson t "$t"
+			warn "$path: $from answered $code, keeping what is there"
+			;;
+	esac
+}
+
+# == The platform lists ==
+
+# Prints the end-of-life versions, one per line; nothing when they cannot be read.
+eol_versions() {
+	local v="" list=()
+	curl -sSfL --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" -o "$work/versions" "$EOL_VERSIONS_URL" || return 0
+	read -r -a list <<< "$(sed -n 's/^LATEST_EOL=(\(.*\))[[:space:]]*$/\1/p' "$work/versions" | head -n 1)"
+	for v in "${list[@]}"; do
+		[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+	done
+	[ ${#list[@]} -eq 0 ] || printf '%s\n' "${list[@]}"
+}
+
+# Prints one version per major above $1, the newest release of each, or
+# <major>.0.0 for a major without one; nothing when the tags cannot be read.
+current_versions() {
+	local top="$1" major="" newest="" master=""
+	git ls-remote --tags --refs "$SERVER_REPO_URL" 'v*' 2>/dev/null \
+		| sed -n 's#.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[a-z0-9]*\)$#\1#p' > "$work/tags" || return 0
+	[ -s "$work/tags" ] || return 0
+	master="$(curl -sSfL --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" "$SERVER_VERSION_URL" \
+		| sed -n 's/^\$OC_Version *= *\(\[\|array(\) *\([0-9][0-9]*\).*/\2/p' | head -n 1)" || master=""
+	{ sed 's/\..*//' "$work/tags"; [ -z "$master" ] || echo "$master"; } | sort -un | while read -r major; do
+		[ "$major" -gt "$top" ] || continue
+		newest="$(grep -E "^${major}\.[0-9]+\.[0-9]+$" "$work/tags" | sort -V | tail -n 1)" || newest=""
+		echo "${newest:-$major.0.0}"
+	done
+}
+
+# Chooses the lists anew once per INTERVAL_DAILY; a part that cannot be read
+# keeps the choice of the run before, and the next run tries again.
+choose_lists() {
+	local checked="" eol=() current=() top=0 v="" read_all=true
+	checked="$(st_get '.lists.checked // 0')"
+	[ $((now - checked + SLACK)) -ge "$INTERVAL_DAILY" ] || return 0
+
+	mapfile -t eol < <(eol_versions)
+	if [ ${#eol[@]} -eq 0 ]; then
+		mapfile -t eol < <(st_get '.lists.eol[]?')
+		read_all=false
+		warn "the end-of-life versions cannot be read, keeping the ${#eol[@]} chosen before"
+	fi
+	for v in "${eol[@]}"; do
+		[ "${v%%.*}" -le "$top" ] || top="${v%%.*}"
+	done
+	mapfile -t current < <(current_versions "$top")
+	if [ ${#current[@]} -eq 0 ]; then
+		mapfile -t current < <(st_get '.lists.current[]?')
+		read_all=false
+		warn "the server releases cannot be read, keeping the ${#current[@]} lists chosen before"
+	fi
+	st_update '.lists = {eol: $eol, current: $current, checked: (if $all then $t else (.lists.checked // 0) end)}' \
+		--argjson eol "$("$JQ" -cn '$ARGS.positional' --args "${eol[@]}")" \
+		--argjson current "$("$JQ" -cn '$ARGS.positional' --args "${current[@]}")" \
+		--argjson t "$now" --argjson all "$read_all"
+	note "lists: ${#eol[@]} end-of-life, current ${current[*]}"
+}
+
+# Removes the lists no longer chosen from the tree and the state.
+prune_lists() {
+	local dir="" v=""
+	for dir in "$site/$API_DIR/platform"/*/; do
+		[ -d "$dir" ] || continue
+		v="$(basename "$dir")"
+		if [ "$(st_get 'any((.lists.eol // []) + (.lists.current // []) | .[]; . == $v)' --arg v "$v")" != true ]; then
+			rm -rf "$dir"
+			st_update 'del(.files[$p])' --arg p "$API_DIR/platform/$v/apps.json"
+			note "platform/$v: no longer chosen, removed"
+		fi
+	done
+}
+
+cmd_fetch() {
+	local v="" p=""
+	if [ ! -s "$state_file" ]; then
+		[ "${MIRROR_BOOTSTRAP:-0}" = 1 ] || die "no state at $state_file; MIRROR_BOOTSTRAP=1 starts from an empty one"
+		mkdir -p "$MIRROR_STATE"
+		echo '{"files": {}, "lists": {"eol": [], "current": []}}' > "$state_file"
+		warn "starting from an empty state"
+	fi
+	"$JQ" -e 'type == "object" and (.files | type == "object")' "$state_file" >/dev/null 2>&1 \
+		|| die "the state at $state_file does not parse"
+	mkdir -p "$site/$API_DIR"
+
+	choose_lists
+
+	due "$API_DIR/apps.json" "$INTERVAL_APPS" && fetch_one "$API_DIR/apps.json" "$APPSTORE_URL/apps.json" appstore
+
+	# The current lists asked for longest ago first.
+	while read -r v; do
+		fetch_one "$API_DIR/platform/$v/apps.json" "$APPSTORE_URL/platform/$v/apps.json" appstore
+	done < <(st_get '
+		. as $s | [.lists.current[]? | {v: ., c: ($s.files["\($api)/platform/\(.)/apps.json"].checked // 0)}]
+		| map(select($now - .c + $slack >= $iv)) | sort_by(.c) | .[:$n][].v' \
+		--argjson now "$now" --argjson slack "$SLACK" --argjson iv "$INTERVAL_CURRENT" --argjson n "$CURRENT_PER_RUN" --arg api "$API_DIR")
+
+	due "$API_DIR/appapi_apps.json" "$INTERVAL_APPAPI" && fetch_one "$API_DIR/appapi_apps.json" "$APPSTORE_URL/appapi_apps.json" appstore
+	for p in categories.json discover.json platforms.json; do
+		due "$API_DIR/$p" "$INTERVAL_DAILY" && fetch_one "$API_DIR/$p" "$APPSTORE_URL/$p" appstore
+	done
+
+	while read -r v; do
+		due "$API_DIR/platform/$v/apps.json" "$INTERVAL_EOL" && fetch_one "$API_DIR/platform/$v/apps.json" "$EOL_SOURCE/$v/apps.json" other
+	done < <(st_get '.lists.eol[]?')
+
+	prune_lists
+	[ "$appstore_refused" -eq 0 ] || exit 3
+}
+
+# site/manifest.json: per file its size, sha256, upstream ETag and
+# Last-Modified, when its content changed and which URL answered; and per major
+# the version whose list the tree holds. A manifest that differs from the one
+# there only in its time of writing is not written.
+cmd_manifest() {
+	local f=""
+	[ -s "$state_file" ] || die "no state at $state_file"
+	: > "$work/files.tsv"
+	while IFS= read -r -d '' f; do
+		printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$site/$f")" "$(sha256sum < "$site/$f" | cut -d ' ' -f 1)" >> "$work/files.tsv"
+	done < <(cd "$site" && find appstore -type f -print0 | sort -z)
+	"$JQ" -n --rawfile tsv "$work/files.tsv" --slurpfile st "$state_file" --arg generated "$(iso "$now")" '
+		$st[0] as $s
+		| {
+			generated: $generated,
+			files: ($tsv | split("\n") | map(select(. != "") | split("\t")) | map(
+				.[0] as $p
+				| {key: $p, value: ({size: (.[1] | tonumber), sha256: .[2]}
+					+ ($s.files[$p] // {} | {etag, lastModified, source, fetched: (.fetched // null | if . then todate else . end)}
+						| with_entries(select(.value != null and .value != ""))))}
+			) | from_entries),
+			majors: ([(($s.lists.eol // []) + ($s.lists.current // []))[] | {key: (split(".")[0]), value: .}] | from_entries)
+		}' > "$work/manifest.json"
+	if [ -s "$site/manifest.json" ] && cmp -s <("$JQ" -S 'del(.generated)' "$work/manifest.json") <("$JQ" -S 'del(.generated)' "$site/manifest.json"); then
+		echo unchanged
+	else
+		mv "$work/manifest.json" "$site/manifest.json"
+		echo changed
+	fi
+}
+
+case "${1:-}" in
+	fetch) cmd_fetch ;;
+	manifest) cmd_manifest ;;
+	-h|--help) usage ;;
+	*) usage >&2; exit 2 ;;
+esac
