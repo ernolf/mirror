@@ -44,6 +44,11 @@
     "sha": "32a7a13d623c4167bc089e8da68b943c747bf2f4",
     "source": "ncmake"
   },
+  "mirror.yml": {
+    "hash": "28efad2b0a05de448b45d2c5cb0a18844b819dc1b1b9c5b7b4fd62a1a02271d9",
+    "sha": "391527d8eeba62ed52fc667f79b4a804086abd0a",
+    "source": "local"
+  },
   "reuse.yml": {
     "hash": "25d154aa8fa0f8834f8daad2e15ada247096e2d117d89e866df5d32eab490cbd",
     "sha": "1860c3ce87f07cecf8c995df92f5eab7ef551ca9",

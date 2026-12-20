@@ -1,0 +1,4 @@
+{
+    "name": "Mirror",
+    "description": "Fetch the files of the Nextcloud App Store that are due, keep the state as a release asset and deploy the copy to GitHub Pages when it changed"
+}

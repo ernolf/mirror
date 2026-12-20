@@ -23,4 +23,4 @@ Planned content:
 * Nextcloud release data (versions, shipped apps).
 
 > [!IMPORTANT]
-> **Early development.** Nothing is published yet; paths and formats may still change.
+> **Early development.** Only the App Store API is published so far, under [`appstore/api/v1/`](https://ernolf.github.io/mirror/appstore/api/v1/apps.json); paths and formats may still change.
