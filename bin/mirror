@@ -31,7 +31,8 @@
 #
 # Beside the copy, mirror builds extracts of its own under appstore/ext/v1/:
 # per app one file with all its releases from apps.json and every platform
-# list, and downloads.json with only their URLs. The files of the run before
+# list, downloads.json with only their URLs, and per app downloads/<id>.json
+# with only its URLs. The files of the run before
 # remember what the mirror has seen, so they are part of the state.
 
 # shellcheck disable=SC2016 # the $names in jq filters are jq variables
@@ -384,7 +385,7 @@ split_source() {
 # run before as they are.
 cmd_extract() {
 	local v="" f="" dest="" inputs="" rank=2 changed=0 lists=() majors=() paths=()
-	local src="$work/ext-src.jsonl" new="$work/ext/apps"
+	local src="$work/ext-src.jsonl" new="$work/ext/apps" dl="$work/ext/downloads"
 	[ -s "$state_file" ] || die "no state at $state_file"
 	if [ ! -s "$site/$API_DIR/apps.json" ] || [ ! -s "$site/$API_DIR/appapi_apps.json" ]; then
 		warn "extracts: no apps.json or appapi_apps.json yet, keeping the extracts there are"
@@ -401,7 +402,7 @@ cmd_extract() {
 		cat "$LIB_DIR/appstore/ext.jq" "$LIB_DIR/appstore/downloads.jq"
 		st_get '[$p[] as $f | [$f, .files[$f].fetched]]' -c --argjson p "$("$JQ" -cn '$ARGS.positional' --args "${paths[@]}")"
 	} | sha256sum | cut -d ' ' -f 1)"
-	if [ -d "$site/$EXT_DIR/apps" ] && [ "$inputs" = "$(st_get '.ext.inputs // ""')" ]; then
+	if [ -d "$site/$EXT_DIR/apps" ] && [ -d "$site/$EXT_DIR/downloads" ] && [ "$inputs" = "$(st_get '.ext.inputs // ""')" ]; then
 		note "extracts: no input changed"
 		return 0
 	fi
@@ -419,9 +420,19 @@ cmd_extract() {
 	} | "$JQ" -n -c -S --argjson now "$now" --argjson present "$("$JQ" -cn '$ARGS.positional' --args "${majors[@]}")" -f "$LIB_DIR/appstore/ext.jq" \
 		| awk -v dir="$new" 'NR % 2 { f = dir "/" substr($0, 2, length($0) - 2) ".json"; next } { print > f; close(f) }'
 	find "$new" -name '*.json' -type f -exec cat {} + | "$JQ" -n -c -S -f "$LIB_DIR/appstore/downloads.jq" > "$work/ext/downloads.json"
+	mkdir -p "$dl"
+	"$JQ" -c 'to_entries[] | .key, .value' "$work/ext/downloads.json" \
+		| awk -v dir="$dl" 'NR % 2 { f = dir "/" substr($0, 2, length($0) - 2) ".json"; next } { print > f; close(f) }'
 
-	mkdir -p "$site/$EXT_DIR/apps"
-	for f in "$new"/*.json "$work/ext/downloads.json"; do
+	mkdir -p "$site/$EXT_DIR/apps" "$site/$EXT_DIR/downloads"
+	# Unlike an app file, the URLs of an app with no release left go.
+	for f in "$site/$EXT_DIR/downloads"/*.json; do
+		[ -e "$f" ] || continue
+		[ -e "$dl/${f##*/}" ] && continue
+		rm "$f"
+		changed=$((changed + 1))
+	done
+	for f in "$new"/*.json "$dl"/*.json "$work/ext/downloads.json"; do
 		[ -e "$f" ] || continue
 		dest="$site/$EXT_DIR/${f#"$work/ext/"}"
 		cmp -s "$f" "$dest" && continue
