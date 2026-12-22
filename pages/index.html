@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+SPDX-License-Identifier: MIT
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mirror</title>
+<style>
+body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; background: #fff; }
+code { font-size: 0.95em; }
+dt { margin-top: 0.75rem; }
+dd { margin-left: 1.5rem; }
+a { color: #0969da; }
+@media (prefers-color-scheme: dark) {
+	body { color: #e6edf3; background: #0d1117; }
+	a { color: #4493f8; }
+}
+</style>
+</head>
+<body>
+<h1>mirror</h1>
+<p>A mirror of the Nextcloud App Store, served as static files. Read <a href="manifest.json"><code>manifest.json</code></a> first: it names every file with its size, its sha256 and when its content last changed, so a copy needs to fetch only the files whose sha256 changed.</p>
+
+<h2>The App Store API</h2>
+<p>Byte for byte as <code>https://apps.nextcloud.com/api/v1/</code> serves it, under <code>appstore/api/v1/</code>:</p>
+<dl>
+<dt><a href="appstore/api/v1/apps.json"><code>apps.json</code></a></dt>
+<dd>every app with its releases</dd>
+<dt><a href="appstore/api/v1/appapi_apps.json"><code>appapi_apps.json</code></a></dt>
+<dd>the ExApps of AppAPI</dd>
+<dt><a href="appstore/api/v1/categories.json"><code>categories.json</code></a>, <a href="appstore/api/v1/discover.json"><code>discover.json</code></a>, <a href="appstore/api/v1/platforms.json"><code>platforms.json</code></a></dt>
+<dd>the categories, the discover section and the server releases the App Store knows</dd>
+<dt><code>platform/&lt;version&gt;/apps.json</code></dt>
+<dd>the apps of one Nextcloud release, one list per major; <code>majors</code> in the manifest names the version of each</dd>
+</dl>
+
+<h2>Extracts</h2>
+<p>Built from those files, under <code>appstore/ext/v1/</code>:</p>
+<dl>
+<dt><code>apps/&lt;id&gt;.json</code></dt>
+<dd>one app with every release of <code>apps.json</code> and of all platform lists, with the majors whose lists carry it; a release that left the App Store stays, marked <code>removed</code></dd>
+<dt><a href="appstore/ext/v1/downloads.json"><code>downloads.json</code></a></dt>
+<dd>per app, version to download URL</dd>
+</dl>
+
+<p><a href="https://github.com/ernolf/mirror">Source</a> · <a href="https://github.com/ernolf/mirror/wiki">Documentation</a></p>
+</body>
+</html>

@@ -39,14 +39,19 @@
     "sha": "8c8c8da479e35725351d47746a5206f470a61235",
     "source": "ncmake"
   },
+  "lint-web.yml": {
+    "hash": "423674ab1d0ea0accacc0927899f62d05f450154bfab690245d2cc3db76804fc",
+    "sha": "2a686594ca0244205ddcc543ce8dcb8ea2d10803",
+    "source": "ncmake"
+  },
   "lint-yaml.yml": {
     "hash": "670e066a1360582a3b7b9090c12bf6aa52191822220bfcb8533c130bab0c883d",
     "sha": "32a7a13d623c4167bc089e8da68b943c747bf2f4",
     "source": "ncmake"
   },
   "mirror.yml": {
-    "hash": "28efad2b0a05de448b45d2c5cb0a18844b819dc1b1b9c5b7b4fd62a1a02271d9",
-    "sha": "391527d8eeba62ed52fc667f79b4a804086abd0a",
+    "hash": "0cce4ef5310f7848db9d61750143e1d346ad2625f25fe1e9f26f5664c70a1ba6",
+    "sha": "45ca0e8fa89fe40f62a80311e3a2d6f926f94b45",
     "source": "local"
   },
   "reuse.yml": {
