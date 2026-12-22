@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Generic web linter: ESLint, Stylelint and html-validate over the tracked
+# JavaScript, CSS and HTML of a repository without a Node project.
+# https://github.com/ernolf/ncmake
+#
+# The nextcloud/.github templates lint-eslint and lint-stylelint run `npm ci`
+# and the repository's own lint script, so they need a package.json. A static
+# site or a few hand-written scripts have none; this workflow brings the tools
+# itself. A repository with a package.json, at the root or as js/package.json of
+# a frontend in js/, lints through its own scripts and passes here with a note,
+# so its files and its build output are not linted a second time.
+#
+# The job runs make lint-web of the ncmake lint module, the same target a
+# maintainer runs locally, so both give the same result: the files it collects,
+# the versions of the three tools and their presets, which data/tools.json of
+# ncmake names, and the default configurations live in that module only. The
+# ncmake bootstrap is fetched into the runner's temp directory, so the
+# repository needs none of its own. Only the step that fetches the ncmake
+# modules sees a token.
+#
+# A configuration in the repository root wins: eslint.config.*, a Stylelint
+# config, .htmlvalidate.* or html-validate.config.*. Without one each tool uses
+# its recommended set, and ESLint in a Nextcloud app (appinfo/info.xml present)
+# also knows the globals of the Nextcloud server, as @nextcloud/eslint-config
+# declares them, and the Node globals in test/ and tests/. Dependency trees,
+# minified copies and the output of a bundler are not linted. The packages are
+# handed to the tools as the node_modules a repository configuration imports
+# from, so one that imports a preset, such as @eslint/js, resolves it as well.
+#
+# Every error of ESLint, Stylelint or html-validate fails the job; a warning is
+# shown and passes. The three run in one job, lint-web, and the report names the
+# linter of each finding. A repository without files of a kind leaves that tool
+# out, and one without any passes instead of failing, so the workflow can be
+# installed anywhere without becoming a permanent red cross. The report goes to
+# the job summary.
+
+name: Lint web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-web-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  lint-web:
+    name: lint-web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make lint-web
+        run: |
+          out="$RUNNER_TEMP/lint-web.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-web > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-web'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-web failed: an error of ESLint, Stylelint or html-validate, or a run that could not be carried out."
+            exit 1
+          fi

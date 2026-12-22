@@ -28,11 +28,20 @@
 # without a release, master included, the list of <major>.0.0, read from the
 # App Store, CURRENT_PER_RUN of them per run. A list no longer chosen leaves
 # the tree.
+#
+# Beside the copy, mirror builds extracts of its own under appstore/ext/v1/:
+# per app one file with all its releases from apps.json and every platform
+# list, and downloads.json with only their URLs. The files of the run before
+# remember what the mirror has seen, so they are part of the state.
 
 # shellcheck disable=SC2016 # the $names in jq filters are jq variables
 
 # == Config ==
 MIRROR_STATE="${MIRROR_STATE:-./state}"
+# The checkout bin/mirror runs from, whose lib/ and pages/ it reads.
+REPO_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+LIB_DIR="${REPO_DIR}/lib"
+PAGES_DIR="${REPO_DIR}/pages"
 
 APPSTORE_URL="${APPSTORE_URL:-https://apps.nextcloud.com/api/v1}"
 # <EOL_SOURCE>/<version>/apps.json is the list of one end-of-life version.
@@ -64,6 +73,7 @@ CONNECT_TIMEOUT=30
 REQUEST_TIMEOUT=300
 
 API_DIR="appstore/api/v1"
+EXT_DIR="appstore/ext/v1"
 
 JQ="${JQ_BIN:-jq}"
 
@@ -81,9 +91,10 @@ note() { echo "mirror: $*" >&2; }
 
 usage() {
 	cat <<'EOF'
-Usage: mirror fetch | manifest
+Usage: mirror fetch | extract | manifest
 
   fetch      ask for every file that is due and keep those that changed
+  extract    build appstore/ext/v1/ anew when one of its inputs changed
   manifest   write site/manifest.json; prints "changed" or "unchanged"
 
 fetch exits with 3 when the App Store answered 429, after it kept everything
@@ -361,17 +372,79 @@ cmd_fetch() {
 	[ "$appstore_refused" -eq 0 ] || exit 3
 }
 
+# One line per app of a source and one per release, as ext.jq reads them:
+# split_source <file> <rank> <appapi> <major as JSON>
+split_source() {
+	"$JQ" -c --argjson r "$2" --argjson x "$3" --argjson m "$4" \
+		'.[] | ["a", .id, $r, $x, del(.releases)], (.id as $id | .releases[] | ["r", $id, $r, $m, .])' "$1"
+}
+
+# appstore/ext/v1/, built anew only when apps.json, appapi_apps.json, a
+# platform list or a filter changed; a build that fails leaves the files of the
+# run before as they are.
+cmd_extract() {
+	local v="" f="" dest="" inputs="" rank=2 changed=0 lists=() majors=() paths=()
+	local src="$work/ext-src.jsonl" new="$work/ext/apps"
+	[ -s "$state_file" ] || die "no state at $state_file"
+	if [ ! -s "$site/$API_DIR/apps.json" ] || [ ! -s "$site/$API_DIR/appapi_apps.json" ]; then
+		warn "extracts: no apps.json or appapi_apps.json yet, keeping the extracts there are"
+		return 0
+	fi
+	# The lists the tree holds, newest major first.
+	mapfile -t lists < <(find "$site/$API_DIR/platform" -mindepth 2 -maxdepth 2 -name apps.json -printf '%h\n' 2>/dev/null | sed 's#.*/##' | sort -rV)
+	paths=("$API_DIR/apps.json" "$API_DIR/appapi_apps.json")
+	for v in "${lists[@]}"; do
+		paths+=("$API_DIR/platform/$v/apps.json")
+		majors+=("${v%%.*}")
+	done
+	inputs="$({
+		cat "$LIB_DIR/appstore/ext.jq" "$LIB_DIR/appstore/downloads.jq"
+		st_get '[$p[] as $f | [$f, .files[$f].fetched]]' -c --argjson p "$("$JQ" -cn '$ARGS.positional' --args "${paths[@]}")"
+	} | sha256sum | cut -d ' ' -f 1)"
+	if [ -d "$site/$EXT_DIR/apps" ] && [ "$inputs" = "$(st_get '.ext.inputs // ""')" ]; then
+		note "extracts: no input changed"
+		return 0
+	fi
+
+	split_source "$site/$API_DIR/apps.json" 0 false null > "$src"
+	split_source "$site/$API_DIR/appapi_apps.json" 1 true null >> "$src"
+	for v in "${lists[@]}"; do
+		split_source "$site/$API_DIR/platform/$v/apps.json" "$rank" false "\"${v%%.*}\"" >> "$src"
+		rank=$((rank + 1))
+	done
+	mkdir -p "$new"
+	{
+		[ ! -d "$site/$EXT_DIR/apps" ] || find "$site/$EXT_DIR/apps" -maxdepth 1 -name '*.json' -type f -exec cat {} +
+		cat "$src"
+	} | "$JQ" -n -c -S --argjson now "$now" --argjson present "$("$JQ" -cn '$ARGS.positional' --args "${majors[@]}")" -f "$LIB_DIR/appstore/ext.jq" \
+		| awk -v dir="$new" 'NR % 2 { f = dir "/" substr($0, 2, length($0) - 2) ".json"; next } { print > f; close(f) }'
+	find "$new" -name '*.json' -type f -exec cat {} + | "$JQ" -n -c -S -f "$LIB_DIR/appstore/downloads.jq" > "$work/ext/downloads.json"
+
+	mkdir -p "$site/$EXT_DIR/apps"
+	for f in "$new"/*.json "$work/ext/downloads.json"; do
+		[ -e "$f" ] || continue
+		dest="$site/$EXT_DIR/${f#"$work/ext/"}"
+		cmp -s "$f" "$dest" && continue
+		mv "$f" "$dest"
+		changed=$((changed + 1))
+	done
+	st_update '.ext.inputs = $i' --arg i "$inputs"
+	note "extracts: $changed files changed"
+}
+
 # site/manifest.json: per file its size, sha256, upstream ETag and
 # Last-Modified, when its content changed and which URL answered; and per major
-# the version whose list the tree holds. A manifest that differs from the one
+# the version whose list the tree holds. The start page comes with the code,
+# from pages/, and is listed too, so that a change of it is deployed. A manifest that differs from the one
 # there only in its time of writing is not written.
 cmd_manifest() {
 	local f=""
 	[ -s "$state_file" ] || die "no state at $state_file"
+	cmp -s "$PAGES_DIR/index.html" "$site/index.html" || cp "$PAGES_DIR/index.html" "$site/index.html"
 	: > "$work/files.tsv"
 	while IFS= read -r -d '' f; do
 		printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$site/$f")" "$(sha256sum < "$site/$f" | cut -d ' ' -f 1)" >> "$work/files.tsv"
-	done < <(cd "$site" && find appstore -type f -print0 | sort -z)
+	done < <(cd "$site" && find appstore index.html -type f -print0 | sort -z)
 	"$JQ" -n --rawfile tsv "$work/files.tsv" --slurpfile st "$state_file" --arg generated "$(iso "$now")" '
 		$st[0] as $s
 		| {
@@ -394,6 +467,7 @@ cmd_manifest() {
 
 case "${1:-}" in
 	fetch) cmd_fetch ;;
+	extract) cmd_extract ;;
 	manifest) cmd_manifest ;;
 	-h|--help) usage ;;
 	*) usage >&2; exit 2 ;;
