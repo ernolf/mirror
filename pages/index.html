@@ -46,6 +46,12 @@ a { color: #0969da; }
 <dd>per app, version to download URL</dd>
 <dt><code>downloads/&lt;id&gt;.json</code></dt>
 <dd>one app of <code>downloads.json</code>: version to download URL</dd>
+<dt><code>nc-apps/apps/&lt;list&gt;.json</code></dt>
+<dd><code>all.json</code> from <code>apps.json</code> and <code>&lt;version&gt;.json</code> from each platform list, the apps with releases as the nc-apps database of ebtb keeps them, name and summary in every language</dd>
+<dt><a href="appstore/ext/v1/nc-apps/versions.json"><code>nc-apps/versions.json</code></a></dt>
+<dd>per platform list its server release: tag, version string, end-of-life, stable or prerelease, and <code>core/shipped.json</code></dd>
+<dt><a href="appstore/ext/v1/nc-apps/index.json"><code>nc-apps/index.json</code></a></dt>
+<dd>size and sha256 of each file under <code>nc-apps/</code></dd>
 </dl>
 
 <p><a href="https://github.com/ernolf/mirror">Source</a> · <a href="https://github.com/ernolf/mirror/wiki">Documentation</a></p>
