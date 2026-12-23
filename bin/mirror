@@ -11,6 +11,7 @@
 # chosen; and until when the App Store is not asked, after it answered 429.
 #
 # Each file has an interval, and a run asks only for the files it finds due.
+# The files that change seldom are asked for at night only, see night_age.
 # Every request is conditional. Two requests to the App Store lie
 # PAUSE_APPSTORE seconds apart, and an answer 429 stops every further request
 # to it until BLOCK_SECONDS later. A file that is empty or does not parse never
@@ -22,12 +23,11 @@
 # Last-Modified is older than the one kept does not replace it.
 #
 # The platform lists: of each end-of-life major the list of its last release,
-# as LATEST_EOL of ebtb names them, read from EOL_SOURCE, a mirror that keeps
-# them, not from the App Store; of each major above them the list of its newest
-# release, as the tags of the server repository name them, and of a major
-# without a release, master included, the list of <major>.0.0, read from the
-# App Store, CURRENT_PER_RUN of them per run. A list no longer chosen leaves
-# the tree.
+# as LATEST_EOL of ebtb names them, EOL_PER_RUN of them per run; of each major
+# above them the list of its newest release, as the tags of the server
+# repository name them, and of a major without a release, master included, the
+# list of <major>.0.0, CURRENT_PER_RUN of them per run. All of them come from
+# the App Store. A list no longer chosen leaves the tree.
 #
 # Beside the copy, mirror builds extracts of its own under appstore/ext/v1/:
 # per app one file with all its releases from apps.json and every platform
@@ -45,8 +45,6 @@ LIB_DIR="${REPO_DIR}/lib"
 PAGES_DIR="${REPO_DIR}/pages"
 
 APPSTORE_URL="${APPSTORE_URL:-https://apps.nextcloud.com/api/v1}"
-# <EOL_SOURCE>/<version>/apps.json is the list of one end-of-life version.
-EOL_SOURCE="${EOL_SOURCE:-https://global-social.net/raw/platform}"
 GITHUB_RAW_URL="${GITHUB_RAW_URL:-https://raw.githubusercontent.com}"
 # The file whose LATEST_EOL array names the end-of-life versions.
 EOL_VERSIONS_URL="${EOL_VERSIONS_URL:-${GITHUB_RAW_URL}/ernolf/ebtb/main/modules/nc/versions}"
@@ -64,6 +62,11 @@ INTERVAL_DAILY="${INTERVAL_DAILY:-86400}"
 INTERVAL_EOL="${INTERVAL_EOL:-86400}"
 SLACK="${SLACK:-300}"
 CURRENT_PER_RUN="${CURRENT_PER_RUN:-2}"
+EOL_PER_RUN="${EOL_PER_RUN:-4}"
+# The night window, hours in UTC from NIGHT_START up to NIGHT_END; it may span
+# midnight. The same hour for both makes the whole day night.
+NIGHT_START="${NIGHT_START:-1}"
+NIGHT_END="${NIGHT_END:-5}"
 PAUSE_APPSTORE="${PAUSE_APPSTORE:-60}"
 BLOCK_SECONDS="${BLOCK_SECONDS:-7200}"
 
@@ -105,24 +108,28 @@ from an empty state.
 Settings, from the environment (intervals in seconds):
   MIRROR_STATE      the state directory (default: ./state)
   APPSTORE_URL      (default: https://apps.nextcloud.com/api/v1)
-  EOL_SOURCE        base URL of the end-of-life lists, <base>/<version>/apps.json
-                    (default: https://global-social.net/raw/platform)
-  EOL_VERSIONS_URL  the file whose LATEST_EOL names them
+  EOL_VERSIONS_URL  the file whose LATEST_EOL names the end-of-life versions
                     (default: modules/nc/versions of ernolf/ebtb)
   INTERVAL_APPS     apps.json (default: 900)
   INTERVAL_CURRENT  the lists of the current majors (default: 1800)
   INTERVAL_APPAPI   appapi_apps.json (default: 3600)
   INTERVAL_DAILY    categories.json, discover.json, platforms.json, and the
-                    choice of the lists (default: 86400)
-  INTERVAL_EOL      the end-of-life lists (default: 86400)
+                    choice of the lists, at night (default: 86400)
+  INTERVAL_EOL      the end-of-life lists, at night (default: 86400)
   CURRENT_PER_RUN   lists of current majors asked for per run (default: 2)
+  EOL_PER_RUN       lists of end-of-life majors asked for per run (default: 4)
+  NIGHT_START       first hour of the night window, UTC (default: 1)
+  NIGHT_END         hour the night window ends, UTC (default: 5)
   PAUSE_APPSTORE    seconds between two requests to the App Store (default: 60)
   BLOCK_SECONDS     seconds without a request after a 429 (default: 7200)
 EOF
 }
 
-for v in INTERVAL_APPS INTERVAL_CURRENT INTERVAL_APPAPI INTERVAL_DAILY INTERVAL_EOL SLACK CURRENT_PER_RUN PAUSE_APPSTORE BLOCK_SECONDS; do
+for v in INTERVAL_APPS INTERVAL_CURRENT INTERVAL_APPAPI INTERVAL_DAILY INTERVAL_EOL SLACK CURRENT_PER_RUN EOL_PER_RUN PAUSE_APPSTORE BLOCK_SECONDS NIGHT_START NIGHT_END; do
 	[[ "${!v}" =~ ^[0-9]+$ ]] || die "$v is ${!v}, it takes a number"
+done
+for v in NIGHT_START NIGHT_END; do
+	[ "${!v}" -le 23 ] || die "$v is ${!v}, it takes an hour from 0 to 23"
 done
 
 site="$MIRROR_STATE/site"
@@ -133,6 +140,24 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+hour="$(date -u -d "@$now" +%-H)"
+night=false
+if [ "$NIGHT_START" -eq "$NIGHT_END" ]; then
+	night=true
+elif [ "$NIGHT_START" -lt "$NIGHT_END" ]; then
+	if [ "$hour" -ge "$NIGHT_START" ] && [ "$hour" -lt "$NIGHT_END" ]; then night=true; fi
+elif [ "$hour" -ge "$NIGHT_START" ] || [ "$hour" -lt "$NIGHT_END" ]; then
+	night=true
+fi
+
+# The age at which a file asked for at night is due, for its interval $1:
+# within the window half of it, so that the file comes once each night
+# wherever in the window it came the night before; outside the window twice
+# of it, so that nights the runs missed do not leave it older than that.
+night_age() {
+	if [ "$night" = true ]; then echo $(($1 / 2)); else echo $(($1 * 2)); fi
+}
 
 # The seconds since the epoch of an HTTP date, 0 for none.
 epoch_of() {
@@ -184,6 +209,11 @@ header() {
 }
 
 blocked_until() { st_get '.blockedUntil // 0'; }
+# The domain of the App Store host, nextcloud.com for apps.nextcloud.com: the
+# hosts it hands requests on to lie in it.
+appstore_domain="${APPSTORE_URL#*://}"
+appstore_domain="${appstore_domain%%/*}"
+appstore_domain="${appstore_domain#*.}"
 appstore_blocked=0
 appstore_asked=0
 # Set when the App Store answered 429 in this run.
@@ -293,12 +323,13 @@ current_versions() {
 	done
 }
 
-# Chooses the lists anew once per INTERVAL_DAILY; a part that cannot be read
-# keeps the choice of the run before, and the next run tries again.
+# Chooses the lists anew once per INTERVAL_DAILY, at night; a part that
+# cannot be read keeps the choice of the run before, and the next run tries
+# again.
 choose_lists() {
 	local checked="" eol=() current=() top=0 v="" read_all=true
 	checked="$(st_get '.lists.checked // 0')"
-	[ $((now - checked + SLACK)) -ge "$INTERVAL_DAILY" ] || return 0
+	[ $((now - checked + SLACK)) -ge "$(night_age "$INTERVAL_DAILY")" ] || return 0
 
 	mapfile -t eol < <(eol_versions)
 	if [ ${#eol[@]} -eq 0 ]; then
@@ -362,12 +393,22 @@ cmd_fetch() {
 
 	due "$API_DIR/appapi_apps.json" "$INTERVAL_APPAPI" && fetch_one "$API_DIR/appapi_apps.json" "$APPSTORE_URL/appapi_apps.json" appstore
 	for p in categories.json discover.json platforms.json; do
-		due "$API_DIR/$p" "$INTERVAL_DAILY" && fetch_one "$API_DIR/$p" "$APPSTORE_URL/$p" appstore
+		due "$API_DIR/$p" "$(night_age "$INTERVAL_DAILY")" && fetch_one "$API_DIR/$p" "$APPSTORE_URL/$p" appstore
 	done
 
+	# The end-of-life lists asked for longest ago first. One kept from a host
+	# outside the domain of the App Store, as they came from before, carries
+	# that host's ETag and Last-Modified, which can be later than the App
+	# Store's own: both are dropped, so that its copy replaces the one kept.
 	while read -r v; do
-		due "$API_DIR/platform/$v/apps.json" "$INTERVAL_EOL" && fetch_one "$API_DIR/platform/$v/apps.json" "$EOL_SOURCE/$v/apps.json" other
-	done < <(st_get '.lists.eol[]?')
+		p="$API_DIR/platform/$v/apps.json"
+		st_update 'if .files[$p] == null or (.files[$p].source // "" | test("^https?://([^/]*\\.)?" + ($d | gsub("\\."; "\\.")) + "(/|$)")) then . else .files[$p] |= del(.etag, .lastModified) end' \
+			--arg p "$p" --arg d "$appstore_domain"
+		fetch_one "$p" "$APPSTORE_URL/platform/$v/apps.json" appstore
+	done < <(st_get '
+		. as $s | [.lists.eol[]? | {v: ., c: ($s.files["\($api)/platform/\(.)/apps.json"].checked // 0)}]
+		| map(select($now - .c + $slack >= $iv)) | sort_by(.c) | .[:$n][].v' \
+		--argjson now "$now" --argjson slack "$SLACK" --argjson iv "$(night_age "$INTERVAL_EOL")" --argjson n "$EOL_PER_RUN" --arg api "$API_DIR")
 
 	prune_lists
 	[ "$appstore_refused" -eq 0 ] || exit 3

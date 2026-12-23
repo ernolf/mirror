@@ -63,9 +63,11 @@ jobs:
       INTERVAL_DAILY: ${{ vars.INTERVAL_DAILY }}
       INTERVAL_EOL: ${{ vars.INTERVAL_EOL }}
       CURRENT_PER_RUN: ${{ vars.CURRENT_PER_RUN }}
+      EOL_PER_RUN: ${{ vars.EOL_PER_RUN }}
+      NIGHT_START: ${{ vars.NIGHT_START }}
+      NIGHT_END: ${{ vars.NIGHT_END }}
       PAUSE_APPSTORE: ${{ vars.PAUSE_APPSTORE }}
       BLOCK_SECONDS: ${{ vars.BLOCK_SECONDS }}
-      EOL_SOURCE: ${{ vars.EOL_SOURCE }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
