@@ -33,7 +33,10 @@
 # per app one file with all its releases from apps.json and every platform
 # list, downloads.json with only their URLs, and per app downloads/<id>.json
 # with only its URLs. The files of the run before
-# remember what the mirror has seen, so they are part of the state.
+# remember what the mirror has seen, so they are part of the state. Under
+# nc-apps/ lies what the nc-apps database of ebtb is built from: each list
+# filtered as ebtb filters it, the chosen lists with their release, and an
+# index of those files.
 
 # shellcheck disable=SC2016 # the $names in jq filters are jq variables
 
@@ -51,6 +54,8 @@ EOL_VERSIONS_URL="${EOL_VERSIONS_URL:-${GITHUB_RAW_URL}/ernolf/ebtb/main/modules
 SERVER_REPO_URL="${SERVER_REPO_URL:-https://github.com/nextcloud/server}"
 # The version.php of master, whose $OC_Version names the major in development.
 SERVER_VERSION_URL="${SERVER_VERSION_URL:-${GITHUB_RAW_URL}/nextcloud/server/master/version.php}"
+# The files of the server repository, per tag: version.php and core/shipped.json.
+SERVER_RAW_URL="${SERVER_RAW_URL:-${GITHUB_RAW_URL}/nextcloud/server}"
 
 # Intervals in seconds. A run that comes SLACK seconds early still finds a file
 # due, so a file asked for every 30 minutes does not wait for the run after,
@@ -78,6 +83,7 @@ REQUEST_TIMEOUT=300
 
 API_DIR="appstore/api/v1"
 EXT_DIR="appstore/ext/v1"
+NC_APPS_DIR="$EXT_DIR/nc-apps"
 
 JQ="${JQ_BIN:-jq}"
 
@@ -312,10 +318,12 @@ eol_versions() {
 current_versions() {
 	local top="$1" major="" newest="" master=""
 	git ls-remote --tags --refs "$SERVER_REPO_URL" 'v*' 2>/dev/null \
-		| sed -n 's#.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[a-z0-9]*\)$#\1#p' > "$work/tags" || return 0
+		| sed -n 's#.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[A-Za-z0-9]*\)$#\1#p' > "$work/tags" || return 0
 	[ -s "$work/tags" ] || return 0
 	master="$(curl -sSfL --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" "$SERVER_VERSION_URL" \
 		| sed -n 's/^\$OC_Version *= *\(\[\|array(\) *\([0-9][0-9]*\).*/\2/p' | head -n 1)" || master=""
+	# For release_tag, which runs outside this subshell.
+	echo "$master" > "$work/master"
 	{ sed 's/\..*//' "$work/tags"; [ -z "$master" ] || echo "$master"; } | sort -un | while read -r major; do
 		[ "$major" -gt "$top" ] || continue
 		newest="$(grep -E "^${major}\.[0-9]+\.[0-9]+$" "$work/tags" | sort -V | tail -n 1)" || newest=""
@@ -323,12 +331,29 @@ current_versions() {
 	done
 }
 
-# Chooses the lists anew once per INTERVAL_DAILY, at night; a part that
-# cannot be read keeps the choice of the run before, and the next run tries
-# again.
+# The tag of the server repository whose files describe the current version
+# $1, after current_versions: master for the major in development, else
+# v<version> once released, else its newest prerelease; nothing when there is
+# none. So list_latest of ebtb chooses, where master comes last and wins.
+release_tag() {
+	local v="$1" pre=""
+	if [ -s "$work/master" ] && [ "${v%%.*}" = "$(cat "$work/master")" ]; then
+		echo master
+	elif grep -qxF "$v" "$work/tags"; then
+		echo "v$v"
+	else
+		pre="$(grep -E "^${v//./\\.}[A-Za-z]" "$work/tags" | awk '{ print tolower($0), $0 }' | sort -V -k 1,1 | tail -n 1 | cut -d ' ' -f 2)" || pre=""
+		[ -z "$pre" ] || echo "v$pre"
+	fi
+}
+
+# Chooses the lists anew once per INTERVAL_DAILY, at night, and with them the
+# tag of each, see release_tag; a part that cannot be read keeps the choice of
+# the run before, and the next run tries again. A state without tags chooses
+# at once.
 choose_lists() {
-	local checked="" eol=() current=() top=0 v="" read_all=true
-	checked="$(st_get '.lists.checked // 0')"
+	local checked="" eol=() current=() top=0 v="" t="" read_all=true tags='{}'
+	checked="$(st_get 'if .lists.tags then .lists.checked // 0 else 0 end')"
 	[ $((now - checked + SLACK)) -ge "$(night_age "$INTERVAL_DAILY")" ] || return 0
 
 	mapfile -t eol < <(eol_versions)
@@ -344,12 +369,21 @@ choose_lists() {
 	if [ ${#current[@]} -eq 0 ]; then
 		mapfile -t current < <(st_get '.lists.current[]?')
 		read_all=false
+		tags="$(st_get '.lists.tags // {}' -c)"
 		warn "the server releases cannot be read, keeping the ${#current[@]} lists chosen before"
+	else
+		for v in "${current[@]}"; do
+			t="$(release_tag "$v")"
+			[ -z "$t" ] || tags="$("$JQ" -c '.[$v] = $t' --arg v "$v" --arg t "$t" <<< "$tags")"
+		done
 	fi
-	st_update '.lists = {eol: $eol, current: $current, checked: (if $all then $t else (.lists.checked // 0) end)}' \
+	for v in "${eol[@]}"; do
+		tags="$("$JQ" -c '.[$v] = "v" + $v' --arg v "$v" <<< "$tags")"
+	done
+	st_update '.lists = {eol: $eol, current: $current, tags: $tags, checked: (if $all then $t else (.lists.checked // 0) end)}' \
 		--argjson eol "$("$JQ" -cn '$ARGS.positional' --args "${eol[@]}")" \
 		--argjson current "$("$JQ" -cn '$ARGS.positional' --args "${current[@]}")" \
-		--argjson t "$now" --argjson all "$read_all"
+		--argjson tags "$tags" --argjson t "$now" --argjson all "$read_all"
 	note "lists: ${#eol[@]} end-of-life, current ${current[*]}"
 }
 
@@ -367,6 +401,41 @@ prune_lists() {
 	done
 }
 
+# Keeps, per chosen list, its release in the state as .releases[<version>]:
+# the tag, the $OC_VersionString of its version.php and its core/shipped.json.
+# A released version's string is the version itself; version.php of some
+# releases still names a release candidate (v17.0.10, v18.0.14). A tag is
+# asked for once, master anew at night like the choice of the lists. What
+# cannot be read keeps the entry there, and the next run tries again.
+fetch_releases() {
+	local v="" tag="" vs=""
+	while IFS=$'\t' read -r v tag; do
+		if ! curl -sSfL --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" -o "$work/shipped.json" "$SERVER_RAW_URL/$tag/core/shipped.json" \
+			|| ! "$JQ" -e 'type == "object" and length > 0' "$work/shipped.json" >/dev/null 2>&1; then
+			warn "release $v: no core/shipped.json of $tag, keeping what is there"
+			continue
+		fi
+		vs="$v"
+		if [ "$tag" != "v$v" ]; then
+			vs="$(curl -sSfL --connect-timeout "$CONNECT_TIMEOUT" --max-time "$REQUEST_TIMEOUT" "$SERVER_RAW_URL/$tag/version.php" \
+				| awk -F "'" '/^\$OC_VersionString/ && !found { print $2; found = 1 }')" || vs=""
+			if [ -z "$vs" ]; then
+				warn "release $v: no \$OC_VersionString in version.php of $tag, keeping what is there"
+				continue
+			fi
+		fi
+		st_update '.releases[$v] = {tag: $tag, versionstring: $vs, shipped: $s[0], checked: $t}' \
+			--arg v "$v" --arg tag "$tag" --arg vs "$vs" --slurpfile s "$work/shipped.json" --argjson t "$now"
+		note "release $v: $tag, $vs"
+	done < <(st_get '
+		. as $s | ((.lists.eol // []) + (.lists.current // []))[] as $v
+		| ($s.lists.tags[$v] // empty) as $tag | ($s.releases[$v] // {}) as $r
+		| select($r.tag != $tag or ($tag == "master" and $now - ($r.checked // 0) + $slack >= $age))
+		| "\($v)\t\($tag)"' \
+		--argjson now "$now" --argjson slack "$SLACK" --argjson age "$(night_age "$INTERVAL_DAILY")")
+	st_update '. as $s | .releases = (.releases // {} | with_entries(select(.key as $k | any(($s.lists.eol // []) + ($s.lists.current // []) | .[]; . == $k))))'
+}
+
 cmd_fetch() {
 	local v="" p=""
 	if [ ! -s "$state_file" ]; then
@@ -380,6 +449,7 @@ cmd_fetch() {
 	mkdir -p "$site/$API_DIR"
 
 	choose_lists
+	fetch_releases
 
 	due "$API_DIR/apps.json" "$INTERVAL_APPS" && fetch_one "$API_DIR/apps.json" "$APPSTORE_URL/apps.json" appstore
 
@@ -421,6 +491,71 @@ split_source() {
 		'.[] | ["a", .id, $r, $x, del(.releases)], (.id as $id | .releases[] | ["r", $id, $r, $m, .])' "$1"
 }
 
+# appstore/ext/v1/nc-apps/, what the nc-apps database of ebtb is built from:
+# apps/all.json from apps.json and apps/<version>.json from each platform list,
+# as nc-apps.jq filters them, each built anew only when its source or the
+# filter changed; versions.json, the chosen lists with their release, see
+# fetch_releases; and index.json, size and sha256 of each of those files, so
+# that a client asks only for the ones that changed.
+nc_apps_extract() {
+	local dir="$site/$NC_APPS_DIR" filter="" name="" src="" key="" f="" changed=0
+	filter="$(sha256sum < "$LIB_DIR/appstore/nc-apps.jq" | cut -d ' ' -f 1)"
+	mkdir -p "$dir/apps" "$work/nc-apps"
+	{
+		echo "all"
+		find "$site/$API_DIR/platform" -mindepth 2 -maxdepth 2 -name apps.json -printf '%h\n' 2>/dev/null | sed 's#.*/##' | sort -V
+	} > "$work/nc-apps/names"
+	while read -r name; do
+		src="$API_DIR/platform/$name/apps.json"
+		[ "$name" != all ] || src="$API_DIR/apps.json"
+		[ -s "$site/$src" ] || continue
+		key="$filter $(st_get '.files[$p].fetched // 0' --arg p "$src")"
+		if [ -s "$dir/apps/$name.json" ] && [ "$key" = "$(st_get '.ext.ncApps[$n] // ""' --arg n "$name")" ]; then
+			continue
+		fi
+		if ! "$JQ" -c -f "$LIB_DIR/appstore/nc-apps.jq" "$site/$src" > "$work/nc-apps/$name.json"; then
+			warn "nc-apps/apps/$name.json: the filter failed, keeping the file there is"
+			continue
+		fi
+		if ! cmp -s "$work/nc-apps/$name.json" "$dir/apps/$name.json"; then
+			mv "$work/nc-apps/$name.json" "$dir/apps/$name.json"
+			changed=$((changed + 1))
+		fi
+		st_update '.ext.ncApps[$n] = $k' --arg n "$name" --arg k "$key"
+	done < "$work/nc-apps/names"
+	# The file of a list that left the tree goes with it.
+	for f in "$dir/apps"/*.json; do
+		[ -e "$f" ] || continue
+		name="$(basename "$f" .json)"
+		grep -qxF "$name" "$work/nc-apps/names" && continue
+		rm "$f"
+		st_update 'del(.ext.ncApps[$n])' --arg n "$name"
+		changed=$((changed + 1))
+	done
+
+	st_get '
+		. as $s
+		| [((.lists.eol // [])[] | {v: ., eol: true}), ((.lists.current // [])[] | {v: ., eol: false})]
+		| map(.eol as $eol | .v as $v | ($v | split(".")) as $p | $s.releases[$v] // empty | (.tag | ascii_downcase) as $tag
+			| {platform: $v, major: ($p[0] | tonumber), minor: ($p[1] | tonumber), version: $v, versionstring, tag: $tag,
+				meta: (if $eol then "eol" elif ($tag | test("a|rc")) then "prerelease" else "stable" end), shipped})
+		| sort_by(.major, .minor)' -c > "$work/nc-apps/versions.json"
+	if ! cmp -s "$work/nc-apps/versions.json" "$dir/versions.json"; then
+		mv "$work/nc-apps/versions.json" "$dir/versions.json"
+		changed=$((changed + 1))
+	fi
+
+	: > "$work/nc-apps/files.tsv"
+	while IFS= read -r -d '' f; do
+		printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$dir/$f")" "$(sha256sum < "$dir/$f" | cut -d ' ' -f 1)" >> "$work/nc-apps/files.tsv"
+	done < <(cd "$dir" && find apps versions.json -type f -print0 | sort -z)
+	"$JQ" -n -c --rawfile tsv "$work/nc-apps/files.tsv" '
+		{files: ($tsv | split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: {size: (.[1] | tonumber), sha256: .[2]}}) | from_entries)}' \
+		> "$work/nc-apps/index.json"
+	cmp -s "$work/nc-apps/index.json" "$dir/index.json" || mv "$work/nc-apps/index.json" "$dir/index.json"
+	note "nc-apps: $changed files changed"
+}
+
 # appstore/ext/v1/, built anew only when apps.json, appapi_apps.json, a
 # platform list or a filter changed; a build that fails leaves the files of the
 # run before as they are.
@@ -428,6 +563,7 @@ cmd_extract() {
 	local v="" f="" dest="" inputs="" rank=2 changed=0 lists=() majors=() paths=()
 	local src="$work/ext-src.jsonl" new="$work/ext/apps" dl="$work/ext/downloads"
 	[ -s "$state_file" ] || die "no state at $state_file"
+	nc_apps_extract
 	if [ ! -s "$site/$API_DIR/apps.json" ] || [ ! -s "$site/$API_DIR/appapi_apps.json" ]; then
 		warn "extracts: no apps.json or appapi_apps.json yet, keeping the extracts there are"
 		return 0
