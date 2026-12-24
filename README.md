@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@goo
 SPDX-License-Identifier: MIT
 -->
 
-# mirror
+# <img src="img/mirror.svg" alt="" width="48" align="absmiddle"> mirror
 
 <p>
   <a href="https://api.reuse.software/info/github.com/ernolf/mirror"><img alt="REUSE status" src="https://api.reuse.software/badge/github.com/ernolf/mirror"></a>
