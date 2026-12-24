@@ -96,12 +96,31 @@ const missingJq = String.raw`. as $l
 const releaseJq = String.raw`[first(.releases[] | select(.removed == null and (.isNightly | not) and any(.platforms[]; . == $m)))
   | {version, created, platformVersionSpec, phpVersionSpec, download}]`
 
-const searchJq = String.raw`def lc: ascii_downcase;
+// Where the keyword search looks. Each form tests only the fields chosen, so a
+// command shows what it searches.
+const SCOPES = [
+	{ value: 'all', label: 'id, name and summary' },
+	{ value: 'id', label: 'app id only' },
+	{ value: 'name', label: 'name only' },
+	{ value: 'summary', label: 'summary only' },
+]
+const inId = (s) => s === 'all' || s === 'id'
+const textFields = (s) => (s === 'all' ? ['name', 'summary'] : s === 'id' ? [] : [s])
+
+const searchJq = (s) => {
+	const tests = []
+	if (inId(s)) {
+		tests.push('(.id | lc | contains($k))')
+	}
+	if (textFields(s).length) {
+		tests.push(`any(.l10n[]; ${textFields(s).map((f) => `((.${f} // "") | lc | contains($k))`).join(' or ')})`)
+	}
+	return `def lc: ascii_downcase;
 ($k | lc) as $k
-| map(select((.id | lc | contains($k))
-  or any(.l10n[]; ((.name // "") | lc | contains($k)) or ((.summary // "") | lc | contains($k)))))
+| map(select(${tests.join('\n  or ')}))
 | map({id, name: (.l10n.en.name // ""), version, summary: (.l10n.en.summary // "")})
 | sort_by(.id)`
+}
 
 export const QUERIES = [
 	{
@@ -341,9 +360,10 @@ print(json.dumps(rows, indent=2, ensure_ascii=False))`),
 	{
 		id: 'search',
 		title: 'Which apps match a keyword?',
-		help: 'The apps with the keyword in their id, or in their name or summary in any language; upper and lower case of A to Z count the same.',
+		help: 'The apps with the keyword where Search in says: in their id, their name or their summary, name and summary in any language. Upper and lower case of A to Z count the same.',
 		params: [
 			{ name: 'k', label: 'Keyword', type: 'text', default: () => 'calendar' },
+			{ name: 'in', label: 'Search in', type: 'choice', choices: SCOPES, default: () => 'all' },
 		],
 		columns: () => [
 			{ key: 'id', label: 'App ID' },
@@ -354,35 +374,36 @@ print(json.dumps(rows, indent=2, ensure_ascii=False))`),
 		async run(p, get) {
 			const k = asciiLower(p.k)
 			const hit = (s) => asciiLower(s ?? '').includes(k)
+			const fields = textFields(p.in)
 			return (await get('nc-apps/apps/all.json'))
-				.filter((a) => hit(a.id) || Object.values(a.l10n).some((t) => hit(t.name) || hit(t.summary)))
+				.filter((a) => (inId(p.in) && hit(a.id)) || Object.values(a.l10n).some((t) => fields.some((f) => hit(t[f]))))
 				.map((a) => ({ id: a.id, name: a.l10n.en?.name ?? '', version: a.version, summary: a.l10n.en?.summary ?? '' }))
 				.sort(byId)
 		},
 		sh: (p) => `${head.sh}
 curl -fsSL --compressed "$B/nc-apps/apps/all.json" | jq --arg k ${lit.sh(p.k)} '
-${searchJq}'`,
+${searchJq(p.in)}'`,
 		jq: (p) => `jq --arg k ${lit.sh(p.k)} '
-${searchJq}' all.json`,
+${searchJq(p.in)}' all.json`,
 		ps: (p) => `${head.ps}
 function lc($s) { [regex]::Replace([string]$s, '[A-Z]', { param($c) $c.Value.ToLowerInvariant() }) }
 $k = lc ${lit.ps(p.k)}
 $rows = @{}
 foreach ($a in (Invoke-RestMethod "$B/nc-apps/apps/all.json")) {
-	$hit = (lc $a.id).Contains($k)
-	foreach ($t in $a.l10n.PSObject.Properties) { if ((lc $t.Value.name).Contains($k) -or (lc $t.Value.summary).Contains($k)) { $hit = $true } }
-	if ($hit) { $rows[$a.id] = [ordered]@{ id = $a.id; name = [string]$a.l10n.en.name; version = $a.version; summary = [string]$a.l10n.en.summary } }
+	$hit = ${inId(p.in) ? '(lc $a.id).Contains($k)' : '$false'}
+${textFields(p.in).length ? `	foreach ($t in $a.l10n.PSObject.Properties) { if (${textFields(p.in).map((f) => `(lc $t.Value.${f}).Contains($k)`).join(' -or ')}) { $hit = $true } }
+` : ''}	if ($hit) { $rows[$a.id] = [ordered]@{ id = $a.id; name = [string]$a.l10n.en.name; version = $a.version; summary = [string]$a.l10n.en.summary } }
 }
 ${PS_SORT}`,
 		php: (p) => wrap.php(`function lc($s) { return strtr((string)$s, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'); }
 $k = lc(${lit.php(p.k)});
 $rows = [];
 foreach (get('nc-apps/apps/all.json') as $a) {
-	$hit = strpos(lc($a['id']), $k) !== false;
-	foreach ($a['l10n'] as $t) {
-		if (strpos(lc($t['name'] ?? ''), $k) !== false || strpos(lc($t['summary'] ?? ''), $k) !== false) { $hit = true; }
+	$hit = ${inId(p.in) ? "strpos(lc($a['id']), $k) !== false" : 'false'};
+${textFields(p.in).length ? `	foreach ($a['l10n'] as $t) {
+		if (${textFields(p.in).map((f) => `strpos(lc($t['${f}'] ?? ''), $k) !== false`).join(' || ')}) { $hit = true; }
 	}
-	if ($hit) { $rows[$a['id']] = ['id' => $a['id'], 'name' => $a['l10n']['en']['name'] ?? '', 'version' => $a['version'], 'summary' => $a['l10n']['en']['summary'] ?? '']; }
+` : ''}	if ($hit) { $rows[$a['id']] = ['id' => $a['id'], 'name' => $a['l10n']['en']['name'] ?? '', 'version' => $a['version'], 'summary' => $a['l10n']['en']['summary'] ?? '']; }
 }
 ksort($rows, SORT_STRING);
 echo json_encode(array_values($rows), ${PHP_JSON}), "\\n";`),
@@ -393,7 +414,10 @@ def lc(s):
 k = lc(${lit.py(p.k)})
 rows = [{"id": a["id"], "name": a["l10n"].get("en", {}).get("name", ""), "version": a["version"], "summary": a["l10n"].get("en", {}).get("summary", "")}
         for a in get("nc-apps/apps/all.json")
-        if k in lc(a["id"]) or any(k in lc(t.get("name")) or k in lc(t.get("summary")) for t in a["l10n"].values())]
+        if ${[
+		...(inId(p.in) ? ['k in lc(a["id"])'] : []),
+		...(textFields(p.in).length ? [`any(${textFields(p.in).map((f) => `k in lc(t.get("${f}"))`).join(' or ')} for t in a["l10n"].values())`] : []),
+	].join(' or ')}]
 print(json.dumps(sorted(rows, key=lambda r: r["id"]), indent=2, ensure_ascii=False))`),
 	},
 ]
@@ -419,6 +443,11 @@ export function parseParams(query, raw, ctx) {
 			}
 		} else if (def.type === 'occ') {
 			v = String(v)
+		} else if (def.type === 'choice') {
+			v = String(v)
+			if (!def.choices.some((c) => c.value === v)) {
+				throw new Error(`${def.label}: choose one of ${def.choices.map((c) => c.value).join(', ')}.`)
+			}
 		} else {
 			v = String(v).trim()
 			if (v === '' || [...v].some((c) => c.charCodeAt(0) < 32)) {

@@ -57,6 +57,9 @@ footer li + li::before { content: '\00b7'; margin: 0 0.5rem; }
 <h1><img src="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror.svg" width="40" height="40" alt=""> mirror</h1>
 <p>A mirror of the Nextcloud App Store, served as static files. Read <a href="manifest.json"><code>manifest.json</code></a> first: it names every file with its size, its sha256 and when its content last changed, so a copy needs to fetch only the files whose sha256 changed.</p>
 
+<h2>Query</h2>
+<p><a href="appstore/">Query the mirror</a> in the browser: which apps block an upgrade, which have no release for a Nextcloud yet, the release of an app for a Nextcloud, and a keyword search. The page shows the answer as a table, JSON, Markdown and CSV, and the same query for sh, PowerShell, PHP and Python.</p>
+
 <h2>The App Store API</h2>
 <p>Byte for byte as <code>https://apps.nextcloud.com/api/v1/</code> serves it, under <code>appstore/api/v1/</code>:</p>
 <dl>
