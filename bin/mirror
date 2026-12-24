@@ -623,16 +623,20 @@ cmd_extract() {
 # site/manifest.json: per file its size, sha256, upstream ETag and
 # Last-Modified, when its content changed and which URL answered; and per major
 # the version whose list the tree holds. The start page comes with the code,
-# from pages/, and is listed too, so that a change of it is deployed. A manifest that differs from the one
-# there only in its time of writing is not written.
+# from pages/, and is listed too, so that a change of it is deployed; so is
+# tools.json, the versions of the tools the workflow ran with, when it is there.
+# A manifest that differs from the one there only in its time of writing is not
+# written.
 cmd_manifest() {
 	local f=""
+	local -a top=(appstore index.html)
 	[ -s "$state_file" ] || die "no state at $state_file"
 	cmp -s "$PAGES_DIR/index.html" "$site/index.html" || cp "$PAGES_DIR/index.html" "$site/index.html"
+	[ -e "$site/tools.json" ] && top+=(tools.json)
 	: > "$work/files.tsv"
 	while IFS= read -r -d '' f; do
 		printf '%s\t%s\t%s\n' "$f" "$(stat -c %s "$site/$f")" "$(sha256sum < "$site/$f" | cut -d ' ' -f 1)" >> "$work/files.tsv"
-	done < <(cd "$site" && find appstore index.html -type f -print0 | sort -z)
+	done < <(cd "$site" && find "${top[@]}" -type f -print0 | sort -z)
 	"$JQ" -n --rawfile tsv "$work/files.tsv" --slurpfile st "$state_file" --arg generated "$(iso "$now")" '
 		$st[0] as $s
 		| {

@@ -129,6 +129,20 @@ jobs:
           bin/mirror extract || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
+      # The versions of the tools this run fetched and stored the state with,
+      # which the start page lists under "Built with". The OpenSSL is the one
+      # curl is linked against.
+      - name: Keep the tool versions
+        run: |
+          jq -n \
+            --arg curl "$(curl --version | awk 'NR == 1 { print $2 }')" \
+            --arg openssl "$(curl --version | sed -n '1s:.* OpenSSL/\([^ ]*\).*:\1:p')" \
+            --arg jq "$(jq --version | sed 's/^jq-//')" \
+            --arg gh "$(gh --version | awk 'NR == 1 { print $3 }')" \
+            --arg zstd "$(zstd -V | sed -n 's/.* v\([0-9.]*\).*/\1/p')" \
+            '{curl: $curl, OpenSSL: $openssl, jq: $jq, "GitHub CLI": $gh, zstd: $zstd}
+             | with_entries(select(.value != ""))' > "$MIRROR_STATE/site/tools.json"
+
       - name: Write the manifest
         run: bin/mirror manifest
 
