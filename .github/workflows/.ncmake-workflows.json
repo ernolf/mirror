@@ -50,8 +50,8 @@
     "source": "ncmake"
   },
   "mirror.yml": {
-    "hash": "195f6e55d6ab6f0c6fc947aea8858e046674f5ad9c552a46376a2927fc4c980a",
-    "sha": "20ba9c64bf70b943b9dbd8646f557d0ca2c13abf",
+    "hash": "c12216115bbe017c1389c21bc39e15c9cbb77638e35c4d1f0473eddfea9cdc49",
+    "sha": "d1257f574d9166900f21e915cdff05476abaa0dd",
     "source": "local"
   },
   "reuse.yml": {

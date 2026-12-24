@@ -8,20 +8,53 @@ SPDX-License-Identifier: MIT
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mirror</title>
+<link rel="icon" href="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror.svg" type="image/svg+xml">
 <style>
-body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; color: #1f2328; background: #fff; }
+:root { --fg: #1f2328; --bg: #fff; --muted: #59636e; --line: #d1d9e0; --stripe: #f6f8fa; --accent: #0969da; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+	:root { --fg: #e6edf3; --bg: #0d1117; --muted: #9198a1; --line: #3d444d; --stripe: #151b23; --accent: #4493f8; }
+}
+body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; color: var(--fg); background: var(--bg); }
+h1 { display: flex; align-items: center; gap: 0.6rem; }
 code { font-size: 0.95em; }
 dt { margin-top: 0.75rem; }
 dd { margin-left: 1.5rem; }
-a { color: #0969da; }
-@media (prefers-color-scheme: dark) {
-	body { color: #e6edf3; background: #0d1117; }
-	a { color: #4493f8; }
-}
+a { color: var(--accent); }
+footer, #built-with h3, #built-with .licence, #built-with .credits { color: var(--muted); }
+#built-with { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+#built-with h2 { font-size: 1.1rem; }
+#built-with .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem 2rem; }
+#built-with h3 { margin: 0 0 0.5rem; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+#built-with ul { margin: 0; padding: 0; list-style: none; }
+#built-with li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; padding: 0.2rem 0; }
+#built-with .licence { padding: 0 0.4rem; font-size: 0.8rem; }
+#built-with .credits { font-size: 0.8rem; }
+/* A badge is the brand colour with the logo and the name, followed by the
+   version once tools.json names one. */
+.badge { display: inline-flex; overflow: hidden; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); font-size: 0.8rem; line-height: 1.6rem; text-decoration: none; transition: filter 0.15s; }
+.badge:hover { filter: brightness(1.15); }
+.badge-name, .badge-version { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0 0.5rem; }
+.badge-name { background: var(--brand, #555); color: var(--ink, #fff); font-weight: 600; }
+.badge-name img { display: block; height: 14px; width: auto; }
+.badge-version { background: var(--stripe); color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.badge-version:empty { display: none; }
+.brand-curl { --brand: #073551; }
+.brand-openssl { --brand: #721412; }
+.brand-jq { --brand: #444; }
+.brand-github { --brand: #181717; }
+.brand-zstd { --brand: #1f2328; --ink: #00e5e6; }
+/* The ncmake mark: "nc" with the glyph on light, "make" on Nextcloud blue. */
+.badge-nc, .badge-make { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.badge-nc { --brand: #e6ecf2; --ink: #0082c9; padding-right: 0.1rem; }
+.badge-make { --brand: #0082c9; padding-left: 0.1rem; }
+footer { margin: 2rem 0; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.875rem; }
+footer ul { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.25rem 0; }
+footer li { display: flex; align-items: center; gap: 0.4rem; }
+footer li + li::before { content: '\00b7'; margin: 0 0.5rem; }
 </style>
 </head>
 <body>
-<h1>mirror</h1>
+<h1><img src="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror.svg" width="40" height="40" alt=""> mirror</h1>
 <p>A mirror of the Nextcloud App Store, served as static files. Read <a href="manifest.json"><code>manifest.json</code></a> first: it names every file with its size, its sha256 and when its content last changed, so a copy needs to fetch only the files whose sha256 changed.</p>
 
 <h2>The App Store API</h2>
@@ -54,6 +87,57 @@ a { color: #0969da; }
 <dd>size and sha256 of each file under <code>nc-apps/</code></dd>
 </dl>
 
-<p><a href="https://github.com/ernolf/mirror">Source</a> · <a href="https://github.com/ernolf/mirror/wiki">Documentation</a></p>
+<section id="built-with" aria-labelledby="built-with-title">
+<h2 id="built-with-title">Built with</h2>
+<div class="groups">
+<section>
+<h3>Fetching from the App Store</h3>
+<ul>
+<li><a class="badge brand-curl" href="https://curl.se/" target="_blank" rel="noopener"><span class="badge-name"><img src="https://cdn.jsdelivr.net/gh/ernolf/gh-stats@main/site/img/brands/curl.svg" alt="" width="14" height="14">curl</span><span class="badge-version" data-lib="curl"></span></a> <span class="licence">curl</span></li>
+<li><a class="badge brand-openssl" href="https://github.com/openssl/openssl" target="_blank" rel="noopener"><span class="badge-name">OpenSSL</span><span class="badge-version" data-lib="OpenSSL"></span></a> <span class="licence">Apache-2.0</span></li>
+<li><a class="badge brand-jq" href="https://github.com/jqlang/jq" target="_blank" rel="noopener"><span class="badge-name"><img src="https://cdn.jsdelivr.net/gh/ernolf/gh-stats@main/site/img/brands/jq.svg" alt="jq" width="26" height="14"></span><span class="badge-version" data-lib="jq"></span></a> <span class="licence">MIT</span></li>
+</ul>
+</section>
+<section>
+<h3>Keeping the state</h3>
+<ul>
+<li><a class="badge brand-github" href="https://github.com/cli/cli" target="_blank" rel="noopener"><span class="badge-name"><img src="https://cdn.jsdelivr.net/gh/ernolf/gh-stats@main/site/img/brands/github.svg" alt="" width="14" height="14">GitHub CLI</span><span class="badge-version" data-lib="GitHub CLI"></span></a> <span class="licence">MIT</span></li>
+<li><a class="badge brand-zstd" href="https://github.com/facebook/zstd" target="_blank" rel="noopener"><span class="badge-name"><img src="https://cdn.jsdelivr.net/gh/ernolf/gh-stats@main/site/img/brands/zstd.png" alt="" width="15" height="14">zstd</span><span class="badge-version" data-lib="zstd"></span></a> <span class="licence">BSD-3-Clause OR GPL-2.0</span></li>
+</ul>
+</section>
+<section>
+<h3>Workflows and checks</h3>
+<ul>
+<li><a class="badge" href="https://github.com/ernolf/ncmake" target="_blank" rel="noopener"><span class="badge-name badge-nc"><img src="https://cdn.jsdelivr.net/gh/ernolf/gh-stats@main/site/img/brands/ncmake-glyph.svg" alt="" width="16" height="14">nc</span><span class="badge-name badge-make">make</span></a> <span class="licence">MIT</span></li>
+</ul>
+</section>
+</div>
+<p class="credits">Logos from <a href="https://simpleicons.org/" target="_blank" rel="noopener">Simple Icons</a> (CC0-1.0) and from the projects themselves; the jq logo is licensed under <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>. Names and logos are trademarks of their owners.</p>
+</section>
+
+<footer>
+<ul>
+<li><img src="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror-avatar.svg" width="24" height="24" alt=""> &copy; 2026 [ernolf] Raphael Gradenwitz</li>
+<li><a href="https://github.com/ernolf/mirror/blob/main/LICENSES/MIT.txt" target="_blank" rel="noopener">MIT-licensed</a></li>
+<li><a href="https://github.com/ernolf/mirror" target="_blank" rel="noopener">Source</a></li>
+<li><a href="https://github.com/ernolf/mirror/wiki" target="_blank" rel="noopener">Documentation</a></li>
+<li><a href="https://github.com/ernolf/mirror/issues" target="_blank" rel="noopener">Report an issue</a></li>
+</ul>
+</footer>
+
+<script>
+// The versions of the tools the last run used; a tool tools.json does not name
+// keeps its badge without one.
+fetch('tools.json', { cache: 'no-cache' })
+	.then((res) => (res.ok ? res.json() : {}))
+	.then((tools) => {
+		for (const el of document.querySelectorAll('[data-lib]')) {
+			if (tools[el.dataset.lib]) {
+				el.textContent = tools[el.dataset.lib]
+			}
+		}
+	})
+	.catch(() => {})
+</script>
 </body>
 </html>
