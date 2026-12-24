@@ -622,8 +622,9 @@ cmd_extract() {
 
 # site/manifest.json: per file its size, sha256, upstream ETag and
 # Last-Modified, when its content changed and which URL answered; and per major
-# the version whose list the tree holds. The start page comes with the code,
-# from pages/, and is listed too, so that a change of it is deployed; so is
+# the version whose list the tree holds. The pages come with the code, from
+# pages/ to the same path in the tree: the start page and, under appstore/, the
+# query page. They are listed too, so that a change of them is deployed; so is
 # tools.json, the versions of the tools the workflow ran with, when it is there.
 # A manifest that differs from the one there only in its time of writing is not
 # written.
@@ -631,7 +632,10 @@ cmd_manifest() {
 	local f=""
 	local -a top=(appstore index.html)
 	[ -s "$state_file" ] || die "no state at $state_file"
-	cmp -s "$PAGES_DIR/index.html" "$site/index.html" || cp "$PAGES_DIR/index.html" "$site/index.html"
+	while IFS= read -r -d '' f; do
+		mkdir -p "$site/$(dirname "$f")"
+		cmp -s "$PAGES_DIR/$f" "$site/$f" || cp "$PAGES_DIR/$f" "$site/$f"
+	done < <(cd "$PAGES_DIR" && find . -type f -printf '%P\0')
 	[ -e "$site/tools.json" ] && top+=(tools.json)
 	: > "$work/files.tsv"
 	while IFS= read -r -d '' f; do

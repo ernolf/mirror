@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+SPDX-License-Identifier: MIT
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mirror: query</title>
+<link rel="icon" href="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror.svg" type="image/svg+xml">
+<style>
+:root { --fg: #1f2328; --bg: #fff; --muted: #59636e; --line: #d1d9e0; --stripe: #f6f8fa; --accent: #0969da; --bad: #cf222e; color-scheme: light dark; }
+@media (prefers-color-scheme: dark) {
+	:root { --fg: #e6edf3; --bg: #0d1117; --muted: #9198a1; --line: #3d444d; --stripe: #151b23; --accent: #4493f8; --bad: #f85149; }
+}
+body { font-family: system-ui, sans-serif; line-height: 1.5; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; color: var(--fg); background: var(--bg); }
+h1 { display: flex; align-items: center; gap: 0.6rem; }
+a { color: var(--accent); }
+.muted, footer { color: var(--muted); }
+fieldset { margin: 0 0 1rem; border: 1px solid var(--line); border-radius: 6px; }
+legend { font-weight: 600; }
+.question { display: block; padding: 0.15rem 0; }
+.param { display: block; margin: 0.5rem 0; }
+.param span { display: block; font-size: 0.9rem; }
+input, select, textarea, button { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0.25rem 0.5rem; }
+textarea { width: 100%; box-sizing: border-box; min-height: 6rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+button { cursor: pointer; background: var(--stripe); }
+button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+#run { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.5rem 0; }
+.tabs .copy { margin-left: auto; }
+pre { overflow: auto; max-height: 32rem; margin: 0; padding: 0.75rem; background: var(--stripe); border: 1px solid var(--line); border-radius: 6px; font-size: 0.85rem; }
+.table { overflow: auto; max-height: 32rem; }
+table { border-collapse: collapse; font-size: 0.9rem; }
+th, td { padding: 0.2rem 0.6rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { position: sticky; top: 0; background: var(--bg); }
+tbody tr:nth-child(even) { background: var(--stripe); }
+.error { color: var(--bad); }
+footer { margin: 2rem 0; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.875rem; }
+footer ul { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.25rem 0; }
+footer li { display: flex; align-items: center; gap: 0.4rem; }
+footer li + li::before { content: '\00b7'; margin: 0 0.5rem; }
+</style>
+</head>
+<body>
+<h1><img src="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror.svg" width="40" height="40" alt=""> Query the mirror</h1>
+<p>Questions about the Nextcloud App Store, answered in the browser from the files of <a href="../">the mirror</a>. Each query also comes as a command line that gives the same rows.</p>
+
+<form id="form">
+<fieldset id="questions">
+<legend>Question</legend>
+</fieldset>
+<fieldset>
+<legend>Parameters</legend>
+<p id="help" class="muted"></p>
+<div id="params"></div>
+</fieldset>
+<p><button id="run" type="submit">Show result</button> <a id="permalink" href="./">Link to this query</a></p>
+</form>
+
+<section id="result" hidden>
+<h2>Result</h2>
+<p id="count" class="muted"></p>
+<div class="tabs" role="tablist" data-panel="result-view">
+<button type="button" role="tab" data-view="table">Table</button>
+<button type="button" role="tab" data-view="json">JSON</button>
+<button type="button" role="tab" data-view="markdown">Markdown</button>
+<button type="button" role="tab" data-view="csv">CSV</button>
+<button type="button" class="copy" data-copy="result-view">Copy</button>
+</div>
+<div id="result-view"></div>
+</section>
+<p id="error" class="error" role="alert"></p>
+
+<section id="commands" hidden>
+<h2>Command line</h2>
+<p class="muted">The same query, to paste into an empty console; it prints the rows as JSON, which <code>&gt; file.json</code> saves. The jq filter alone works on files fetched before.</p>
+<div class="tabs" role="tablist" data-panel="command-view">
+<button type="button" role="tab" data-view="sh">sh: curl and jq</button>
+<button type="button" role="tab" data-view="ps">PowerShell</button>
+<button type="button" role="tab" data-view="php">PHP</button>
+<button type="button" role="tab" data-view="py">Python</button>
+<button type="button" role="tab" data-view="jq">jq filter</button>
+<button type="button" class="copy" data-copy="command-view">Copy</button>
+</div>
+<pre id="command-view"></pre>
+</section>
+
+<footer>
+<ul>
+<li><img src="https://cdn.jsdelivr.net/gh/ernolf/mirror@main/img/mirror-avatar.svg" width="24" height="24" alt=""> &copy; 2026 [ernolf] Raphael Gradenwitz</li>
+<li><a href="https://github.com/ernolf/mirror/blob/main/LICENSES/MIT.txt" target="_blank" rel="noopener">MIT-licensed</a></li>
+<li><a href="https://github.com/ernolf/mirror" target="_blank" rel="noopener">Source</a></li>
+<li><a href="https://github.com/ernolf/mirror/wiki" target="_blank" rel="noopener">Documentation</a></li>
+<li><a href="https://github.com/ernolf/mirror/issues" target="_blank" rel="noopener">Report an issue</a></li>
+</ul>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
