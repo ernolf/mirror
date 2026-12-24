@@ -54,6 +54,11 @@ function renderParams(values) {
 			for (const m of [...ctx.majors].reverse()) {
 				field.append(element('option', { value: m.major, textContent: `${m.major} (${m.meta})` }))
 			}
+		} else if (def.type === 'choice') {
+			field = element('select', { id, name: def.name })
+			for (const c of def.choices) {
+				field.append(element('option', { value: c.value, textContent: c.label }))
+			}
 		} else if (def.type === 'occ') {
 			field = element('textarea', { id, name: def.name, spellcheck: false, placeholder: '{"enabled":{"calendar":"5.0.0"},"disabled":{}}' })
 		} else {
