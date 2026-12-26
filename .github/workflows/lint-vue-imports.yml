@@ -1,0 +1,92 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Generic import linter: no source file imports the @nextcloud/vue root.
+# https://github.com/ernolf/ncmake
+#
+# `import { NcButton } from '@nextcloud/vue'` puts every module of the library
+# into the module graph before tree shaking runs. The per-component entry point
+# `@nextcloud/vue/components/NcButton` keeps the graph to what is used. The rule
+# is not in nextcloud-libraries/eslint-config and the server imports from the
+# root throughout, so every app that follows the server as its example inherits
+# the weight. ncmake ships the gate itself.
+#
+# The job runs make lint-vue-imports of the ncmake lint module, the same target
+# a maintainer runs locally, so both give the same result: the files it
+# collects and the pattern it matches live in that module only. Tracked
+# node_modules/ and vendor/ trees are not checked, and a line that opens with a
+# comment marker is no import. No linter is involved, so the repository needs
+# neither `npm ci` nor an ESLint setup; an app that wants the rule in its editor
+# as well can still add no-restricted-imports to its own eslint.config.mjs. The
+# ncmake bootstrap is fetched into the runner's temp directory, so the
+# repository needs none of its own. Only the step that fetches the ncmake
+# modules sees a token.
+#
+# A repository without a hit passes instead of failing, so the workflow can be
+# installed anywhere without becoming a permanent red cross. The job keeps the
+# name "@nextcloud/vue root imports", which a branch protection names as its
+# required check. The report goes to the job summary.
+
+name: Lint Vue imports
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-vue-imports-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Every network call of the jobs runs through the retry script of ncmake, on
+  # its terms: RETRY_MAX tries, 1, 2 and 5 seconds apart, then RETRY_PAUSE
+  # seconds. The script and the ncmake bootstrap are fetched with curl's own
+  # retry: RETRY_MAX tries within RETRY_MAX_TIME seconds, the pause doubling
+  # from one second, whatever failed. Each can be set as an Actions variable.
+  RETRY_MAX: ${{ vars.RETRY_MAX || 30 }}
+  RETRY_PAUSE: ${{ vars.RETRY_PAUSE || 10 }}
+  RETRY_MAX_TIME: ${{ vars.RETRY_MAX_TIME || 600 }}
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  root-imports:
+    name: "@nextcloud/vue root imports"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry: the retry script of ncmake is not there yet.
+          curl -fsSL --retry "$((RETRY_MAX - 1))" --retry-max-time "$RETRY_MAX_TIME" --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make lint-vue-imports
+        run: |
+          out="$RUNNER_TEMP/lint-vue-imports.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-vue-imports > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-vue-imports'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-vue-imports failed: a source file imports the @nextcloud/vue root, or a run that could not be carried out."
+            exit 1
+          fi
